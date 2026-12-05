@@ -184,6 +184,22 @@ def test_step_is_the_reservoir_equation(leak_rate, scale_bias_in):
     np.testing.assert_allclose(loaded.step(u, r)[1], expected)
 
 
+def test_a_zero_input_scaling_leaves_the_bias_and_the_parameters():
+    # sigma_in = 0 cuts the state rows only: the bias outside sigma_in and the parameter rows scaled by sigma_param
+    # still drive the reservoir, with no division by sigma_in (it gave NaN states)
+    rng = np.random.default_rng(13)
+    data = rng.normal(size=(2, 60, 2))
+    esn = EchoStateNetwork(data[0].T, dt=1, N_units=12, upsample=1, t_train=30, t_val=10, t_test=10, N_wash=5,
+                           sigma_in=0.0, sigma_param=0.4, input_parameters=np.array([[1.5, 2.5]]),
+                           optimize_parameter_normalization='data', bias_in=np.array([0.7]),
+                           hyperparameters_to_optimize=[], seed=0)
+    esn.train(data, plot_training=False)
+    u, r = np.vstack([data[0, :1].T, [[1.5]]]), rng.normal(size=(esn.N_units, 1))
+    Win = esn.Win.toarray()
+    x = np.tanh(0.4 * Win[:, -2:-1] @ esn.normalize_input(u)[-1:] + 0.7 * Win[:, -1:] + esn.rho * esn.W.dot(r))
+    np.testing.assert_allclose(esn.step(u, r)[1], x)
+
+
 @pytest.mark.parametrize('leak_rate, r2_mode', [(1.0, True), (0.6, False)])
 def test_jacobian_matches_finite_differences(leak_rate, r2_mode):
     data = np.random.default_rng(13).normal(size=(120, 3)).cumsum(axis=0) * 0.1
@@ -527,6 +543,13 @@ def test_range_common_and_an_uncentred_input_keep_the_scale_of_range():
     common.train(data, plot_training=False)
     np.testing.assert_array_equal(common.shift, ranged.shift)
     np.testing.assert_allclose(common.norm, np.full(3, ranged.norm.max()))
+    # parameter columns normalized from the data keep their own ranges, one per column
+    params = dict(input_parameters=np.array([[2.0, 4.0, 8.0], [0.0, 0.1, 0.3]]),
+                  optimize_parameter_normalization='data')
+    common = EchoStateNetwork(data[0].T, norm_method='range_common', **options, **params)
+    common.train(data, plot_training=False)
+    np.testing.assert_allclose(common.norm[:3], np.full(3, ranged.norm.max()))
+    np.testing.assert_allclose(common.norm[3:], [6.0, 0.3])
 
     rng = np.random.default_rng(3)
     data = rng.normal(size=(3, 80, 2)) + 5.0
@@ -578,6 +601,18 @@ def test_ridge_solve_falls_back_on_least_squares_only_when_singular():
         Wout = esn._ridge_solve(LHS, RHS, 0.)
     np.testing.assert_allclose(Wout[:-1], np.linalg.lstsq(A, B, rcond=None)[0])
     assert np.all(Wout[3] == 0)                            # the constant state takes no weight
+
+
+def test_a_unit_constant_at_its_rest_value_is_constant():
+    # the sums are taken about the rest state, so a unit constant at its rest value leaves round-off jitter of its
+    # raw value, ~eps * 0.9, which the test against the shifted second moment took as a varying state
+    rng = np.random.default_rng(0)
+    jitter = rng.choice([-1, 0, 1], size=200) * np.spacing(0.9)
+    X = np.column_stack([rng.normal(size=(200, 2)), (0.9 + jitter) - 0.9, np.ones(200)])
+    Y = rng.normal(size=(200, 2))
+    A, B = EchoStateNetwork._centred(X.T @ X, X.T @ Y, np.array([0., 0., 0.9]))[:2]
+    assert np.all(A[2] == 0) and np.all(B[2] == 0)
+    assert np.all(np.diag(A)[:2] > 0)
 
 
 def test_training_on_a_saturated_reservoir_completes():
@@ -788,3 +823,46 @@ def test_rest_state_is_the_fixed_point_and_shortens_the_washout():
             np.testing.assert_array_equal(rest[:20], rest[20:])
         else:
             np.testing.assert_allclose(rest[20:, 0], esn.patches[1].rest_state()[:, 0])
+
+
+def test_rest_state_beyond_the_unit_spectral_radius_is_a_fixed_point_or_warns(monkeypatch):
+    """With rho >= 1 the fixed-point iteration need not converge: Newton steps then find the rest state, and a
+    rest state not found is said, not returned silently. The rest state is computed once per reservoir and set of
+    hyperparameters."""
+    data = np.random.default_rng(1).normal(size=(300, 3)).cumsum(axis=0) * 0.1
+    esn = EchoStateNetwork(data.T, dt=1, N_units=50, upsample=1, t_train=200, t_val=50, t_test=0, N_wash=5,
+                           hyperparameters_to_optimize=[], sigma_in=1e-3, rho=1.5, seed=0)
+    esn.train(data, plot_training=False)
+    for rho in (1.5, 10.0):                                  # the iteration oscillates for both
+        esn.rho = rho
+        rest = esn.rest_state()
+        _, r = esn.step(esn.shift.reshape(-1, 1), rest)
+        np.testing.assert_allclose(r, rest, atol=1e-10)
+    assert esn.rest_state() is not rest and len(esn._rest_cache['states']) == 2       # copies of the cached states
+    assert '_rest_cache' not in esn.__getstate__()
+
+    def no_solve(*args, **kwargs):
+        raise np.linalg.LinAlgError
+    monkeypatch.setattr(np.linalg, 'solve', no_solve)
+    esn.rho = 3.0
+    with pytest.warns(UserWarning, match='no fixed point found'):
+        esn.rest_state()
+
+
+def test_rest_state_of_a_parametric_network_rests_at_its_parameters():
+    """The first input of a washout gives the parameter rows of the rest state: every column rests at its own
+    parameters, and an open loop starts there."""
+    rng = np.random.default_rng(5)
+    data = rng.normal(size=(2, 120, 2)).cumsum(axis=1) * 0.1
+    esn = EchoStateNetwork(data[0].T, dt=1, N_units=30, upsample=1, t_train=80, t_val=20, t_test=0, N_wash=5,
+                           input_parameters=np.array([[1.0, 3.0]]), optimize_parameter_normalization='data',
+                           sigma_in=0.01, hyperparameters_to_optimize=[], seed=0)
+    esn.train(data, plot_training=False)
+    u0 = np.vstack([np.repeat(esn.shift[:2, None], 2, axis=1), [[1.0, 3.0]]])    # zero state, two parameters
+    rest = esn.rest_state(2, u0)
+    _, r = esn.step(u0, rest)
+    np.testing.assert_allclose(r, rest, atol=1e-10)
+    assert np.max(np.abs(rest[:, 0] - rest[:, 1])) > 1e-3
+    np.testing.assert_allclose(esn.rest_state(1, u0[:, 1]), rest[:, 1:])
+    Y, R = esn.open_loop(np.zeros((1, 2)) + esn.shift[:2], input_parameters=3.0)
+    np.testing.assert_allclose(R[0], rest[:, 1], atol=1e-10)
