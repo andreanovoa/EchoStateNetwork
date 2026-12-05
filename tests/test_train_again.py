@@ -51,11 +51,15 @@ def test_the_reservoir_is_kept_while_the_options_that_define_it_are_unchanged():
     assert esn.W is W and esn.Win is Win and not np.array_equal(esn.Wout, Wout)
 
 
-@pytest.mark.parametrize('layout', [{}, dict(patch_size=2, halo=1), dict(patch_size=2, halo=1, shared=False)],
-                         ids=['single', 'shared', 'independent'])
-def test_a_seed_alone_keeps_the_reservoir_in_every_layout(layout):
+def test_a_seed_alone_keeps_the_reservoir_in_every_layout():
     # the seed is not an option of the reservoir: a reservoir drawn before the first train, or by it, is kept by a
-    # later call with another seed alone, with a warning, and the attribute seed is not changed
+    # later call with another seed alone, with a warning, and the attribute seed is not changed; for the single
+    # network, shared patches and independent patches
+    for layout in ({}, dict(patch_size=2, halo=1), dict(patch_size=2, halo=1, shared=False)):
+        _check_seed_alone(layout)
+
+
+def _check_seed_alone(layout):
     esn = EchoStateNetwork(SITES.T, **{**PATCHES, **layout})
     esn._generate_W_Win(seed=5)
     kept = reservoirs(esn)
@@ -76,20 +80,20 @@ def test_a_seed_alone_keeps_the_reservoir_in_every_layout(layout):
         assert not same(esn.W, new.W)
 
 
-@pytest.mark.parametrize('option', [dict(N_units=30), dict(connect=6), dict(Win_type='dense'),
-                                    dict(Win_type='sparse'), dict(observed_idx=np.array([0, 2]))])
-def test_a_changed_option_draws_the_reservoir_that_a_new_network_draws(option):
+def test_a_changed_option_draws_the_reservoir_that_a_new_network_draws():
     # issue #7, item 1: a changed option draws the reservoir, and fits the readout, that a new network with this
-    # option draws from the same seed
-    esn = trained(**GIVEN)
-    esn.train(DATA, plot_training=False, force=True, **option)
-    new = EchoStateNetwork(DATA.T, **{**QUICK, **GIVEN, **option})
-    new.train(DATA, plot_training=False, seed=0)
-    assert same(esn.W, new.W) and same(esn.Win, new.Win)
-    # the readouts give the same output: their entries agree only to the digits that the conditioning of the ridge
-    # system leaves (tikh = 1e-12), and the training noise is drawn again
-    u, r = DATA[5, np.atleast_1d(new.observed_idx)], np.zeros(new.N_r)
-    assert np.allclose(esn.step(u, r)[0], new.step(u, r)[0], rtol=1e-4, atol=1e-4 * np.ptp(DATA))
+    # option draws from the same seed; for every option that defines the reservoir
+    for option in (dict(N_units=30), dict(connect=6), dict(Win_type='dense'), dict(Win_type='sparse'),
+                   dict(observed_idx=np.array([0, 2]))):
+        esn = trained(**GIVEN)
+        esn.train(DATA, plot_training=False, force=True, **option)
+        new = EchoStateNetwork(DATA.T, **{**QUICK, **GIVEN, **option})
+        new.train(DATA, plot_training=False, seed=0)
+        assert same(esn.W, new.W) and same(esn.Win, new.Win), option
+        # the readouts give the same output: their entries agree only to the digits that the conditioning of the
+        # ridge system leaves (tikh = 1e-12), and the training noise is drawn again
+        u, r = DATA[5, np.atleast_1d(new.observed_idx)], np.zeros(new.N_r)
+        assert np.allclose(esn.step(u, r)[0], new.step(u, r)[0], rtol=1e-4, atol=1e-4 * np.ptp(DATA)), option
 
 
 def test_a_changed_option_draws_from_the_given_seed_which_the_reservoir_keeps():
@@ -112,7 +116,7 @@ def test_parameters_added_or_removed_by_train():
     # hyperparameters_to_optimize with the parameters, or with optimize_parameter_normalization=False
     pytest.importorskip('skopt')                                         # a Bayesian search
     two = np.stack([DATA, DATA[::-1]])
-    esn = EchoStateNetwork(DATA.T, **QUICK, **GIVEN)
+    esn = EchoStateNetwork(DATA.T, **QUICK, **GIVEN, N_grid=1, N_func_evals=2)
     esn.train(two, plot_training=False)
     esn.train(two, plot_training=False, input_parameters=np.array([[0.0, 1.0]]), force=True)
     assert esn.Win.shape == (15, 5) and esn.Wout.shape == (15, 3) and np.isfinite(esn.Wout).all()
@@ -131,6 +135,10 @@ def test_parameters_added_or_removed_by_train():
 
 
 def test_matrices_set_by_hand_are_kept_while_the_options_of_the_network_are_unchanged():
+    # set by hand, by from_arrays or by echostatenetwork 0.2.3, a reservoir without a record follows the rule of a
+    # drawn one: the options of the network at the start of the call are those of the reservoir, and an option changed
+    # by the call, connect and Win_type included, draws a new one from the attribute seed, with the type of Win of the
+    # new Win_type
     esn, source = EchoStateNetwork(DATA.T, **QUICK), EchoStateNetwork(DATA.T, **QUICK)
     source._generate_W_Win(seed=7)
     esn.Win, esn.W = source.Win, source.W                                # e.g. a reservoir shared by networks
@@ -141,30 +149,28 @@ def test_matrices_set_by_hand_are_kept_while_the_options_of_the_network_are_unch
     assert esn.W is source.W
     esn.train(DATA, plot_training=False, N_units=20, force=True)
     assert esn.W.shape == (20, 20) and esn.Win.shape == (20, 4)
+    # a trained network without the record of its reservoir
+    for option in (dict(connect=6), dict(Win_type='dense'), dict(N_units=20), dict(observed_idx=np.array([0, 2]))):
+        esn = trained(**GIVEN)
+        del esn.__dict__['_reservoir_key']
+        W = esn.W
+        esn.train(DATA, plot_training=False, rho=0.5, force=True)
+        assert esn.W is W
+        esn.train(DATA, plot_training=False, force=True, **option)
+        new = EchoStateNetwork(DATA.T, **{**QUICK, **GIVEN, 'rho': 0.5, **option})
+        new.train(DATA, plot_training=False, seed=0)
+        assert same(esn.W, new.W) and same(esn.Win, new.Win) and type(esn.Win) is type(new.Win), option
 
 
-@pytest.mark.parametrize('option', [dict(connect=6), dict(Win_type='dense'), dict(N_units=20),
-                                    dict(observed_idx=np.array([0, 2]))])
-def test_a_reservoir_without_a_record_follows_the_rule_of_a_drawn_one(option):
-    # set by hand, by from_arrays or by echostatenetwork 0.2.3: the options of the network at the start of the call
-    # are those of the reservoir, and an option changed by the call, connect and Win_type included, draws a new one
-    # from the attribute seed, with the type of Win of the new Win_type
-    esn = trained(**GIVEN)
-    del esn.__dict__['_reservoir_key']
-    W = esn.W
-    esn.train(DATA, plot_training=False, rho=0.5, force=True)
-    assert esn.W is W
-    esn.train(DATA, plot_training=False, force=True, **option)
-    new = EchoStateNetwork(DATA.T, **{**QUICK, **GIVEN, 'rho': 0.5, **option})
-    new.train(DATA, plot_training=False, seed=0)
-    assert same(esn.W, new.W) and same(esn.Win, new.Win) and type(esn.Win) is type(new.Win)
-
-
-@pytest.mark.parametrize('option', [dict(connect=6), dict(N_units=20), dict(seed=5), dict(seed=5, connect=6)])
-def test_networks_that_share_one_reservoir_keep_or_draw_the_same_one(option):
+def test_networks_that_share_one_reservoir_keep_or_draw_the_same_one():
     # a qlroms family with share_reservoir=True: the first network draws the reservoir, the others hold its matrices,
     # set by hand. A seed alone keeps the one shared reservoir; a changed option draws the same new reservoir for
     # every network of the family
+    for option in (dict(connect=6), dict(N_units=20), dict(seed=5), dict(seed=5, connect=6)):
+        _check_shared_family(option)
+
+
+def _check_shared_family(option):
     first = EchoStateNetwork(DATA.T, **QUICK, **GIVEN)
     first._generate_W_Win()
     family = [first] + [EchoStateNetwork(DATA.T, **QUICK, **GIVEN) for _ in range(2)]
@@ -180,10 +186,14 @@ def test_networks_that_share_one_reservoir_keep_or_draw_the_same_one(option):
     assert (first.W is family[1].W) == ('seed' in option and len(option) == 1)
 
 
-@pytest.mark.parametrize('matrix', ['W', 'Win', 'W given to train'])
-def test_a_matrix_set_for_a_new_N_units_is_kept_and_the_other_one_is_drawn(matrix):
+def test_a_matrix_set_for_a_new_N_units_is_kept_and_the_other_one_is_drawn():
     # a matrix set by hand for the new N_units, or given to train with it (and set after N_units, so that its shape
     # is checked against the new value), is kept; only the other one, whose shape no longer fits, is drawn again
+    for matrix in ('W', 'Win', 'W given to train'):
+        _check_matrix_for_new_N_units(matrix)
+
+
+def _check_matrix_for_new_N_units(matrix):
     esn = trained(**GIVEN)
     if matrix == 'W given to train':
         esn.train(DATA, plot_training=False, W=np.eye(20), N_units=20, force=True)
@@ -358,17 +368,17 @@ def test_independent_patches_keep_their_networks_unless_the_layout_changes():
     assert esn._patches_key['seed'] == 3 and np.isfinite(esn.step(SITES[0], np.zeros(esn.N_r))[0]).all()
 
 
-@pytest.mark.parametrize('name, value', [('N_units', 10), ('connect', 6), ('Win_type', 'dense')])
-def test_independent_patches_take_an_option_set_as_an_attribute(name, value):
+def test_independent_patches_take_an_option_set_as_an_attribute():
     # an option set as an attribute of the parallel network reaches the networks of the patches, which draw new
     # reservoirs that fit it
-    esn = EchoStateNetwork(SITES.T, shared=False, **PATCHES)
-    esn.train(SITES, plot_training=False)
-    Ws = [net.W for net in esn.patches]
-    setattr(esn, name, value)
-    esn.train(SITES, plot_training=False, force=True)
-    assert all(getattr(net, name) == value and net.W is not W for net, W in zip(esn.patches, Ws))
-    assert np.isfinite(esn.step(SITES[0], np.zeros(esn.N_r))[0]).all()
+    for name, value in (('N_units', 10), ('connect', 6), ('Win_type', 'dense')):
+        esn = EchoStateNetwork(SITES.T, shared=False, **PATCHES)
+        esn.train(SITES, plot_training=False)
+        Ws = [net.W for net in esn.patches]
+        setattr(esn, name, value)
+        esn.train(SITES, plot_training=False, force=True)
+        assert all(getattr(net, name) == value and net.W is not W for net, W in zip(esn.patches, Ws)), name
+        assert np.isfinite(esn.step(SITES[0], np.zeros(esn.N_r))[0]).all()
 
 
 def test_independent_patches_take_the_split_and_the_metric_of_the_parallel_network():
@@ -418,6 +428,8 @@ class _OwnSetstate(EchoStateNetwork):
 
 
 def test_a_pickle_stores_dt_ESN_for_older_versions_and_an_older_pickle_keeps_it():
+    # a pickle stores dt_ESN for 0.2.3; a network pickled by 0.2.3 keeps its dt_ESN and, trained again, infers its
+    # split again, also for a subclass whose __setstate__ does not call the one of EchoStateNetwork
     esn = trained(dt=0.01, upsample=3, t_train=1.2, t_val=0.3)
     state = esn.__getstate__()
     assert np.isclose(state['dt_ESN'], 0.03) and '_dt_data' in state  # 0.2.3 reads dt_ESN
@@ -427,43 +439,38 @@ def test_a_pickle_stores_dt_ESN_for_older_versions_and_an_older_pickle_keeps_it(
     back = pickle.loads(pickle.dumps(old))
     assert np.isclose(back.dt_ESN, 0.03) and np.isclose(back.dt_physical, 0.01) and 'dt_ESN' not in vars(back)
     np.testing.assert_array_equal(back.step(DATA[0], np.zeros(back.N_r))[0], esn.step(DATA[0], np.zeros(15))[0])
+    for cls in (EchoStateNetwork, _OwnSetstate):
+        esn = cls(DATA.T, **{**QUICK, 'dt': 0.01, 'upsample': 3})
+        esn.train(DATA, plot_training=False)                            # t_train and t_val inferred
+        old = legacy(esn, cls)
+        assert np.isclose(old.dt_ESN, 0.03) and np.isclose(old.dt_physical, 0.01) and old.N_train == esn.N_train
+        old.train(DATA[:200], plot_training=False, force=True)         # the inferred split, inferred again
+        new = cls(DATA.T, **{**QUICK, 'dt': 0.01, 'upsample': 3})
+        new.train(DATA[:200], plot_training=False)
+        assert np.allclose(split(old), split(new)), cls.__name__
 
 
-@pytest.mark.parametrize('cls', [EchoStateNetwork, _OwnSetstate])
-def test_a_network_pickled_before_this_version_keeps_its_dt_ESN_and_infers_its_split_again(cls):
-    esn = cls(DATA.T, **{**QUICK, 'dt': 0.01, 'upsample': 3})
-    esn.train(DATA, plot_training=False)                                # t_train and t_val inferred
-    old = legacy(esn, cls)
-    assert np.isclose(old.dt_ESN, 0.03) and np.isclose(old.dt_physical, 0.01) and old.N_train == esn.N_train
-    old.train(DATA[:200], plot_training=False, force=True)             # the inferred split, inferred again
-    new = cls(DATA.T, **{**QUICK, 'dt': 0.01, 'upsample': 3})
-    new.train(DATA[:200], plot_training=False)
-    assert np.allclose(split(old), split(new))
-
-
-@pytest.mark.parametrize('given, seeds', [((280, 40), False), ((256, 64), False), (None, True)],
-                         ids=['fills_80_percent', 'equal_to_the_inferred_one', 'inferred_with_seeds'])
-def test_the_split_of_a_network_pickled_before_this_version(given, seeds):
+def test_the_split_of_a_network_pickled_before_this_version():
     # 280 + 40 steps fill 80% of the 400 steps, as an inferred t_train does, but 40 is not 20% of them; 256 + 64 is
     # the split that train infers, but split_summary says that t_val was given: a given split is kept on other data,
     # as 0.2.3 kept it. With seeds, 0.2.3 wrote t_val_inferred=False into split_summary when it scored the kept seed
     # without a search: with seed_scores, the inferred split is recognized, and inferred again from shorter data.
     assert split(trained()) == (256, 64)
-    if given:
+    for given in ((280, 40), (256, 64)):
         old = legacy(trained(t_train=given[0], t_val=given[1]))
         old.train(np.concatenate([DATA, DATA]), plot_training=False, force=True)
         assert split(old) == given
-    else:
-        old = legacy(trained())
-        old.split_summary = {**old.split_summary, 't_val_inferred': False}
-        old.seed_scores = {0: -1.0, 1: -0.5}                            # trained with n_seeds=2
-        old.train(DATA[:200], plot_training=False, force=True)
-        assert split(old) == split(trained(DATA[:200]))
+    old = legacy(trained())
+    old.split_summary = {**old.split_summary, 't_val_inferred': False}
+    old.seed_scores = {0: -1.0, 1: -0.5}                                # trained with n_seeds=2
+    old.train(DATA[:200], plot_training=False, force=True)
+    assert split(old) == split(trained(DATA[:200]))
 
 
 def test_the_seed_warning_of_independent_patches_pickled_before_this_version():
-    # echostatenetwork 0.2.3 kept no record of the seed that the seeds of the patches were spawned from
-    esn = EchoStateNetwork(SITES.T, shared=False, **PATCHES)
+    # echostatenetwork 0.2.3 kept no record of the seed that the seeds of the patches were spawned from; its input
+    # matrix was sparse, which the networks of the patches state and the network unpickled before 0.7 takes
+    esn = EchoStateNetwork(SITES.T, shared=False, Win_type='sparse', **PATCHES)
     esn.train(SITES, plot_training=False)
     state = dict(vars(esn))
     for name in ('_patches_key', '_patch_options_seen', '_inferred_split'):

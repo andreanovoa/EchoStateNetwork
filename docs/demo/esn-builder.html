@@ -129,6 +129,11 @@
           <input type="radio" name="read" id="read-p" value="p"><label for="read-p">[r; p]</label>
         </div>
       </div>
+      <div class="row"><span>Input normalization, <code>norm_method</code></span> <select id="norm" style="min-width: 128px">
+          <option value="range" selected>range</option><option value="range_common">range_common</option>
+          <option value="std">std</option><option value="max">max</option><option value="mean">mean</option>
+          <option value="None">None</option></select></div>
+      <div class="row" id="r-centre"><label for="centre">Subtract the training mean (<code>centre_input</code>)</label><input id="centre" type="checkbox" checked></div>
       <div class="row"><span>Input noise, &eta; (training only)</span> <input id="noise" type="text" value="1e-10"></div>
       <div class="note" id="inNote"></div>
     </div>
@@ -166,7 +171,7 @@
         <label>or fix at <input id="v-alpha" type="number" step="any" value="1"></label></div>
       <div class="hp" id="hp-bin"><span class="sym">b<sub>in</sub> (input bias)</span>
         <label><input type="checkbox" id="s-bin"> search in <input id="lo-bin" type="number" step="any" value="0"> &ndash; <input id="hi-bin" type="number" step="any" value="2"></label>
-        <label>or fix at <input id="v-bin" type="text" value="" placeholder="from data"></label></div>
+        <label>or fix at <input id="v-bin" type="text" value="0.1" placeholder="from data"></label></div>
       <div class="row" id="r-sbi"><span>b<sub>in</sub> inside the input scaling (<code>scale_bias_in</code>)</span> <input id="sbi" type="checkbox"></div>
       <div class="note">The readout has an intercept, <b>w</b><sub>0</sub>, in place of an output bias. The ridge
         regression does not penalize it, so it follows from the means of the targets and of the states: it is not
@@ -263,6 +268,7 @@ function settings() {
   const s = {
     N, layout, par, ind: layout === "local", G, H, P: N / G, periodic: par ? $("per").checked : true,
     nobs, npar, pir: $("pir").checked, read, noise: num("noise", 1e-10),
+    norm: $("norm").value, centre: $("centre").checked,
     nseeds: Math.max(1, Math.round(num("nseeds", 1))), seed: Math.max(0, Math.round(num("seed", 0))),
     Nu: +$("Nu").value, connect: Math.max(1, Math.round(num("connect", 3))), win: radio("win"),
     dt, ups, dtE, ttrain: num("ttrain", 40), tval: num("tval", 4), Ntr, Nval, Nwash: +$("Nwash").value,
@@ -272,7 +278,7 @@ function settings() {
     sigma_in: num("v-sigma", 1e-3), sigma_in_range: [num("lo-sigma", -5), num("hi-sigma", -1)],
     tikh: num("v-tikh", 1e-12), tikh_range: tikhGrid.length ? tikhGrid : [1e-12],
     leak_rate: num("v-alpha", 1), leak_rate_range: [num("lo-alpha", 0.1), num("hi-alpha", 1)],
-    bias_in: $("v-bin").value.trim() === "" ? null : num("v-bin", 1), bias_in_range: [num("lo-bin", 0), num("hi-bin", 2)], sbi: $("sbi").checked,
+    bias_in: $("v-bin").value.trim() === "" ? null : num("v-bin", 0.1), bias_in_range: [num("lo-bin", 0), num("hi-bin", 2)], sbi: $("sbi").checked,
     nfe: Math.max(1, Math.round(num("nfe", 20))), ngrid: Math.max(1, Math.round(num("ngrid", 4))),
     strat: radio("strat"), folds: Math.max(1, Math.round(num("folds", 4))), metric: radio("metric"),
     fstep: $("fstep").value.trim() === "" ? null : Math.max(1, Math.round(num("fstep", 1))),
@@ -609,6 +615,17 @@ const fmt = (v) => {
   const [m, e] = v.toExponential(2).split("e");
   return `${+m === 1 ? "" : `${+m}\\times`}10^{${+e}}`;
 };
+// the shift s and the scale d of the input normalization (norm_method, centre_input), as _set_norm computes them
+function normText(s) {
+  if (s.norm === "None") return "with <code>norm_method=None</code>, <b>s</b> = <b>0</b> and <b>d</b> = <b>1</b>: the input is not normalized, and b<sub>in</sub> and σ<sub>in</sub> act on the scale of the raw data";
+  const scale = { range: "the range (maximum minus minimum) of each input over the training record",
+    range_common: "the largest range of the inputs over the training record, one number for every input, so the inputs keep their relative sizes",
+    std: "the standard deviation of each input over the training record", max: "the maximum of each input over the training record minus its mean",
+    mean: "the mean absolute deviation of each input from its mean over the training record" }[s.norm];
+  return (s.centre ? "<b>s</b> is the mean of each input over the training record" : "<b>s</b> = <b>0</b> (<code>centre_input=False</code>: the input is scaled, not shifted)")
+    + `; <b>d</b> is ${scale}` + (s.norm === "range_common" ? "" : ", applied element by element");
+}
+
 function equations(s) {
   const { par, ind } = s, P = s.P;
   const pp = par ? "^{(p)}" : "", q = ind ? "^{(p)}" : "";
@@ -620,17 +637,17 @@ function equations(s) {
       ? String.raw`\tilde{\bm u}_n = \left[\frac{${obs} - \bm s}{\bm d};\ \frac{\bm p - \bm s_p}{\bm d_p}\right]`
       : String.raw`\tilde{\bm u}_n = \frac{${obs} - \bm s}{\bm d}`;
     blocks.push(["Input", tex, (s.nobs < s.N ? `in which 𝒪 holds the ${s.nobs} observed sites of ${s.N}; ` : "")
-      + `<b>s</b> and <b>d</b> are the mean and the range (maximum minus minimum) of each input over the training record, applied element by element`
+      + normText(s)
       + (s.npar ? `, and <b>p</b> holds the ${s.npar} parameter${s.npar > 1 ? "s" : ""}` : "") + "."]);
   } else if (!ind) {
     const pn = String.raw`,\qquad \tilde{\bm p} = \frac{\bm p - \bm s_p}{\bm d_p}`;
     blocks.push(["Input", String.raw`\tilde{\bm u}_n = \frac{\bm u_n - s}{d}` + (s.npar ? pn : ""),
-      "in which the shift, <i>s</i>, and the scale, <i>d</i>, are single numbers, computed from all the sites together, because the patches share <b>W</b><sub>in</sub>"
+      "in which the shift, <i>s</i>, and the scale, <i>d</i>, are single numbers, computed from all the sites together, because the patches share <b>W</b><sub>in</sub>; " + normText(s)
       + (s.npar ? `; <b>p</b> holds the ${s.npar} parameter${s.npar > 1 ? "s" : ""}, normalized as for a single reservoir, and every patch reads the same <b>p̃</b>.` : ".")]);
   } else {
     const pn = String.raw`,\qquad \tilde{\bm p}^{(p)} = \frac{\bm p - \bm s_p^{(p)}}{\bm d_p^{(p)}}`;
     blocks.push(["Input", String.raw`\tilde{\bm u}_n^{(p)} = \frac{\bm u_n[\mathcal I^{(p)}] - \bm s^{(p)}}{\bm d^{(p)}}` + (s.npar ? pn : ""),
-      "every patch normalizes its own window with its own shift and scale"
+      "every patch normalizes its own window with its own shift and scale; " + normText(s)
       + (s.npar ? `; every patch reads the same ${s.npar > 1 ? `${s.npar} parameters` : "parameter"}, <b>p</b>, which the network of the patch normalizes with its own shift and scale.` : ".")]);
   }
   blocks.push(["Input noise (training inputs only)", s.noise > 1e-9
@@ -646,7 +663,7 @@ function equations(s) {
   const pt = ind ? String.raw`\tilde{\bm p}^{(p)}` : String.raw`\tilde{\bm p}`;
   const uin = par ? uwin + (s.npar && s.pir ? String.raw`;\, ${pt}` : "")
     : (s.npar && !s.pir ? String.raw`\tilde{\bm u}_n[\mathcal O]` : String.raw`\tilde{\bm u}_n`);
-  // b_in: searched, set from the data (no value given: the mean |u~| of the training record), or the given value
+  // b_in: searched, the given value (0.1 by default), or set from the data (empty field: the mean |u~| of the training record)
   const biData = String.raw`\overline{|\tilde{\bm u}|}`;
   const biVal = s.bias_in === null ? biData : fmt(s.bias_in);
   const bi = s.search.bias_in || s.bias_in === null ? (ind ? "b_\\mathrm{in}^{(p)}" : "b_\\mathrm{in}") : fmt(s.bias_in);
@@ -680,8 +697,8 @@ function equations(s) {
     + (par && s.read === "p" ? "; the readout of every patch reads the same parameters" : "")
     + "; <b>w</b><sub>0</sub> is the intercept, which is not a row of <b>W</b><sub>out</sub>."]);
   // washout
-  blocks.push(["Washout (open loop)", String.raw`\bm r${pp}_0 = \bm 0,\qquad \bm r${pp}_{n+1} = \bm F\!\left(\bm r${pp}_n,\ \tilde{\bm u}_n\right),\qquad n = 0,\dots,N_\mathrm{wash}-1 = ${s.Nwash - 1}`,
-    `in which <b>F</b> is the reservoir update above, driven by the data. The washout synchronizes the reservoir with the data before the regression rows, before every closed-loop validation run and before every forecast (${s.Nwash} steps, ${+(s.Nwash * s.dtE).toPrecision(4)} time units).`]);
+  blocks.push(["Washout (open loop)", String.raw`\bm r${pp}_0 = \bm r${pp}_\mathrm{rest},\qquad \bm r${pp}_{n+1} = \bm F\!\left(\bm r${pp}_n,\ \tilde{\bm u}_n\right),\qquad n = 0,\dots,N_\mathrm{wash}-1 = ${s.Nwash - 1}`,
+    `in which <b>F</b> is the reservoir update above, driven by the data, and <b>r</b><sub>rest</sub> (<code>rest_state()</code>) is the state on which the reservoir rests under a zero normalized input, set by the input bias (<code>wash_from_rest=False</code> starts from <b>0</b>, as the versions before 0.7 did). The washout synchronizes the reservoir with the data before the regression rows, before every closed-loop validation run and before every forecast (${s.Nwash} steps, ${+(s.Nwash * s.dtE).toPrecision(4)} time units).`]);
   // ridge regression
   const beta = s.search.tikh ? "\\beta" : fmt(s.tikh);
   const last = s.Nt - 1, nrows = Math.max(0, s.Nt - s.Nwash);
@@ -876,6 +893,8 @@ function code(s) {
   opt("connect", s.connect, DEFAULTS.connect);
   if (s.seed !== 0 || s.nseeds > 1) kw.push(["seed", s.seed]);
   if (s.win !== "sparse_dense_bias") kw.push(["Win_type", s.win]);
+  if (s.norm !== "range") kw.push(["norm_method", s.norm === "None" ? "RAW:None" : s.norm]);
+  if (!s.centre) kw.push(["centre_input", false]);
   if (s.par) {
     kw.push(["patch_size", s.G], ["halo", s.H]);
     if (!s.periodic) kw.push(["periodic", false]);
@@ -893,7 +912,8 @@ function code(s) {
     if (s.search[k]) kw.push([`${k}_range`, s[k + "_range"]]); else kw.push([k, s[k]]);
   }
   if (s.search.bias_in) kw.push(["bias_in_range", s.bias_in_range]);
-  else if (s.bias_in !== null) kw.push(["bias_in", `RAW:np.array([${s.bias_in}])`]);     // not given: from the data
+  else if (s.bias_in !== null) kw.push(["bias_in", `RAW:np.array([${s.bias_in}])`]);
+  else kw.push(["bias_in_from_data", true]);                  // empty field: from the data
   if (s.sbi) kw.push(["scale_bias_in", true]);
   if (s.bayes) {                          // the budget of the Bayesian optimization (none with tikh alone)
     opt("N_func_evals", s.nfe, DEFAULTS.N_func_evals);
@@ -921,13 +941,8 @@ function code(s) {
   lines.push("",
     `# forecast: open-loop washout on ${s.Nwash} steps of data, then closed loop`);
   if (s.npar) lines.push(`esn.input_parameters = params[:, :1]  # (${s.npar}, 1): the parameters of the forecast`);
-  lines.push("r = np.zeros((esn.N_r, 1))",
-    `for u_in in wash:                   # wash: (${s.Nwash}, ${s.N}) data before the forecast`,
-    "    u, r = esn.step(esn.outputs_to_inputs(u_in[:, None]), r)",
-    "forecast = []",
-    "for _ in range(n_steps):",
-    "    forecast.append(u[:, 0])",
-    "    u, r = esn.step(esn.outputs_to_inputs(u), r)");
+  lines.push(`Y_wash, R_wash = esn.open_loop(wash)   # wash: (${s.Nwash}, ${s.N}) data before the forecast; starts from rest_state()`,
+    "forecast, u, r = esn.forecast(Y_wash[-1], R_wash[-1], n_steps)   # (n_steps, " + s.N + ", 1)");
   return lines.join("\n");
 }
 

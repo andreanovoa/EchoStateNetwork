@@ -308,11 +308,15 @@ class EchoStateNetwork:
         computing approach. Physical Review Letters, 120, 024102.
     """
 
-    # bias_in: when it is not given, train() sets it to the mean absolute value of the normalized training input
-    # (the rule of the code of Racca & Magri 2021), so that the bias has the scale of the input; before training,
-    # and for a network that sets it, the value below or the given one. Outside the input scaling (scale_bias_in).
-    bias_in = np.array([1.0])
+    # bias_in: input bias, outside the input scaling (scale_bias_in). Keep it non-zero: without it the tanh is odd
+    # and the network cannot represent the even part of the target.
+    bias_in = np.array([0.1])
     bias_in_range = (0.0, 2.0)   # searched when 'bias_in' is in hyperparameters_to_optimize
+    # bias_in_from_data: True makes train() set bias_in to the mean absolute value of the normalized training
+    # input (the rule of the code of Racca & Magri 2021), at every training, unless bias_in is searched. The
+    # value follows norm_method: about 0.2 with 'range' and 0.8 with 'std' on Lorenz-63, and the scale of the
+    # raw data with None, which saturates the reservoir.
+    bias_in_from_data = False
     # scale_bias_in: False (the default) leaves the bias column out of the input scaling, so bias_in alone sets the
     # offset b_in W_in,b of each neuron; True multiplies it by sigma_in, like the state (sigma_in W_in [u; b_in])
     scale_bias_in = False
@@ -417,7 +421,7 @@ class EchoStateNetwork:
     t_test = 0.5
     upsample = 5
     Win_type = 'sparse_dense_bias'
-    norm_method = 'range'
+    norm_method = 'range'   # 'range', 'range_common' (the largest range for every component), 'std', 'max', 'mean', None
     # centre_input: True subtracts the training mean from the input (shift); False scales it by norm_method only,
     # with shift = 0, as Eq. (4.1) of Nóvoa et al. (2024, JFM). It also applies to parameter columns normalized
     # from the data (optimize_parameter_normalization='data').
@@ -787,8 +791,12 @@ class EchoStateNetwork:
             self.dt_ESN = legacy
         if not self.__dict__.pop('_intercept_apart', False):
             # pickled before 0.7: the last row of Wout multiplies the output bias, and the input bias is inside
-            # the input scaling unless the network says otherwise
+            # the input scaling unless the network says otherwise. A network that kept the class defaults of then
+            # did not pickle them: its input matrix is sparse, its input bias is 0.1, and its washouts start from r = 0
+            self.__dict__.setdefault('Win_type', 'sparse')
             self.__dict__.setdefault('scale_bias_in', True)
+            self.__dict__.setdefault('bias_in', np.array([0.1]))
+            self.__dict__.setdefault('wash_from_rest', False)
             bias_out = float(np.ravel(self.__dict__.pop('bias_out', 1.0))[0])
             self.__dict__.pop('regularize_bias_out', None)
             Wout = self.__dict__.get('_Wout')
@@ -1051,8 +1059,6 @@ class EchoStateNetwork:
         options = {k: getattr(self, k) for k, v in vars(EchoStateNetwork).items()
                    if not k.startswith('_') and k not in _PATCH_EXCLUDED and not callable(v)
                    and not isinstance(v, (property, cached_property, staticmethod, classmethod))}
-        if 'bias_in' not in self.__dict__ or self.__dict__.get('_bias_in_data', False):
-            del options['bias_in']          # not given: every patch sets it from its own window (_bias_in_from_data)
         return options
 
     def _patch_record(self, data, p):
@@ -1389,17 +1395,16 @@ class EchoStateNetwork:
         return features
 
     def _bias_in_from_data(self, U_wtv):
-        """Set `bias_in` to the mean absolute value of the normalized training input (observed states, every
-        segment pooled), unless the network was given a `bias_in`, loaded one, or searches it. A network trained
-        again takes the value of the new data."""
-        given = 'bias_in' in self.__dict__ and not self.__dict__.get('_bias_in_data', False)
-        if given or 'bias_in' in self.hyperparameters_to_optimize:
+        """With `bias_in_from_data`, set `bias_in` to the mean absolute value of the normalized training input
+        (observed states, every segment pooled), unless the network searches it. A network trained again takes
+        the value of the new data; with independent patches, every patch takes that of its own window."""
+        if not self.bias_in_from_data or 'bias_in' in self.hyperparameters_to_optimize:
             return
         n_obs = len(self.observed_idx)
         segments = U_wtv if isinstance(U_wtv, list) else list(np.asarray(U_wtv))
         pooled = np.concatenate([np.reshape(u, (-1, np.shape(u)[-1]))[:, :n_obs] for u in segments])
         value = np.mean(np.abs((pooled - self.shift[:n_obs]) / self.norm[:n_obs]))
-        self.bias_in, self._bias_in_data = np.array([float(value)]), True
+        self.bias_in = np.array([float(value)])
 
     def _rest_shift(self):
         """The rows that the readout reads when the reservoir rests on a zero normalized input, shape
@@ -1640,7 +1645,7 @@ class EchoStateNetwork:
         U : np.ndarray
             Data, shape ``(n, N_dim)`` for one network or ``(n, N_dim, N_ens)`` for an ensemble.
         r0 : np.ndarray, optional
-            Initial reservoir state, ``(N_r, N_ens)``; zeros by default.
+            Initial reservoir state, ``(N_r, N_ens)``; `rest_state()` by default.
         input_parameters : float or np.ndarray, optional
             Parameters of a parametric network during the drive, as in `closed_loop_step`.
 
@@ -2552,8 +2557,8 @@ class EchoStateNetwork:
                   **({'param_in_reservoir': bool(np.asarray(arrays['param_in_reservoir']))}
                      if 'param_in_reservoir' in arrays else {}),
                   **({'connect': int(np.asarray(arrays['connect']))} if 'connect' in arrays else {}),
-                  **({'wash_from_rest': bool(np.asarray(arrays['wash_from_rest']))}
-                     if 'wash_from_rest' in arrays else {}),
+                  # stores written before the option existed hold networks whose washouts start from r = 0
+                  wash_from_rest=bool(np.asarray(arrays['wash_from_rest'])) if 'wash_from_rest' in arrays else False,
                   **({'centre_input': bool(np.asarray(arrays['centre_input']))}
                      if 'centre_input' in arrays else {}),
                   # stores written before the option existed hold networks whose bias is inside the input scaling
@@ -3406,7 +3411,7 @@ class EchoStateNetwork:
             norm = np.max(shifted_data, axis=1)
         elif method == 'mean':
             norm = np.mean(abs(shifted_data), axis=1)
-        elif method == 'range':
+        elif method in ('range', 'range_common'):
             m = np.min(shifted_data, axis=1)
             M = np.max(shifted_data, axis=1)
             norm = M - m
@@ -3419,6 +3424,10 @@ class EchoStateNetwork:
         if Nens > 1:
             norm = np.mean(norm, axis=-1)
             shift = np.mean(shift, axis=-1)
+        if method == 'range_common':
+            # one scale for every component, the largest range: the components keep their relative sizes (e.g. the
+            # energy ordering of POD coefficients), where 'range' gives each the same weight
+            norm = np.full_like(norm, np.max(norm))
 
         if np.any(abs(norm) < 1e-12):
             norm[abs(norm) < 1e-12] = 1.0  # Prevent division by zero
