@@ -233,13 +233,14 @@ PATCHES = dict(patch_size=2, halo=1, shared=False)
 
 @pytest.mark.parametrize('options, n_seeds, strategy', [
     ({}, 1, validation.WFV),                                                   # called back by scikit-optimize
-    ({**PATCHES, 'N_func_evals': 2}, 2, validation.KFV),                       # every patch, in two processes
+    ({'N_func_evals': 2}, 2, validation.KFV),                                  # the searches of two processes
     ({**PATCHES, 'hyperparameters_to_optimize': []}, 2,                        # the score of every seed and patch,
      lambda *a, **k: validation.WFV(*a, **k)),                                 # serial: a lambda does not pickle
-], ids=['search', 'patches_and_seeds', 'patches_and_serial_seeds_without_search'])
+], ids=['search', 'seeds', 'patches_and_serial_seeds_without_search'])
 def test_fold_count_and_ignored_keyword_warnings_once_at_the_caller(options, n_seeds, strategy):
     # the fold count of WFV or KFV, and a keyword that train ignores, warn once at the line of the call, not once per
-    # evaluation of the search, per patch or per seed, from the seeds of the processes and from serial seeds
+    # evaluation of the search, per patch or per seed, from the seeds of the processes and from serial seeds (the
+    # searches of the patches: test_every_call_of_train_warns_at_its_own_line)
     esn = _series_esn(**options)
     with warnings.catch_warnings(record=True) as rec:
         warnings.simplefilter('always')

@@ -87,7 +87,7 @@ def test_rvc_fold_placement_adapts_to_each_segments_own_length():
     # later folds sliced out of bounds, gave NaN in compute_nMAE, and a NaN-catch reset the accumulated score to a
     # constant, so every candidate looked identical. Fold placement is computed per segment.
     rng = np.random.default_rng(6)
-    lengths = list(rng.integers(50, 200, size=8)) + [900, 950]           # most far shorter than N_train=500
+    lengths = list(rng.integers(50, 200, size=8)) + [600, 650]           # most far shorter than N_train=500
     segments = [rng.normal(size=(nt, 2)).cumsum(axis=0) * 0.1 for nt in lengths]
     esn = EchoStateNetwork(segments[0].T, dt=1, N_units=15, upsample=1, t_train=500, t_val=50, N_wash=5, N_folds=4,
                            hyperparameters_to_optimize=['rho'], N_grid=2, N_func_evals=2,
@@ -357,12 +357,13 @@ def test_seeded_training_is_bit_identical_across_processes(tmp_path):
     import subprocess
     import sys
 
-    outs = []
-    for k in range(2):
-        out = tmp_path / f'run{k}.npz'
-        subprocess.run([sys.executable, '-c', _SEEDED_TRAIN_SCRIPT, str(out)],
-                       check=True, capture_output=True)
-        outs.append(np.load(out))
+    paths = [tmp_path / f'run{k}.npz' for k in range(2)]          # two processes, run side by side
+    runs = [subprocess.Popen([sys.executable, '-c', _SEEDED_TRAIN_SCRIPT, str(path)],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) for path in paths]
+    for run in runs:
+        assert run.wait() == 0, run.stderr.read().decode()
+        run.stderr.close()
+    outs = [np.load(path) for path in paths]
     assert np.array_equal(outs[0]['W'], outs[1]['W'])
     assert np.array_equal(outs[0]['Wout'], outs[1]['Wout'])
 
@@ -639,9 +640,11 @@ def test_tikh_alone_is_one_evaluation_of_the_strategy(monkeypatch):
 def test_seed_scores_with_tikh_alone_and_without_a_search():
     # n_seeds > 1 keeps the best seed, scored with bo_results['fun'], here the score of the one evaluation of tikh
     # alone. Without a search, a seed is scored at its own fixed tikh, the one of the network that is kept, and not at
-    # the best value of tikh_range, which the network does not use. The seeds train serially (a lambda does not
-    # pickle), through the code that scores the seeds of the processes.
-    serial = lambda *a, **k: validation.RVC_Noise(*a, **k)      # noqa: E731
+    # the best value of tikh_range, which the network does not use. The seeds train serially, through the code that
+    # scores the seeds of the processes.
+    def serial(*args, **kwargs):                  # a local function does not pickle: the seeds train serially
+        return validation.RVC_Noise(*args, **kwargs)
+
     esn, data = _issue1_network()
     esn.train(data, plot_training=False, n_seeds=2, validation_strategy=serial)
     scores = esn.seed_scores
@@ -702,7 +705,7 @@ def _check_batched_ridge_sums(layout):
     rng = np.random.default_rng(5)
     data = np.cumsum(rng.normal(size=(2, 60, 4)), axis=1) * 0.1
     kw = dict(dt=1, N_units=12, upsample=1, N_wash=5, t_train=40, t_val=10, t_test=0, noise=0.0,
-              hyperparameters_to_optimize=[], seed=0, verbose=False, **layout)
+              hyperparameters_to_optimize=[], seed=0, **layout)
     esn = EchoStateNetwork(data[0].T, **kw)
     esn.train(data, plot_training=False)
     U = [d[:-1] for d in data]

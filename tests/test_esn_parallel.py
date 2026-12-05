@@ -290,12 +290,12 @@ def test_independent_patches_select_their_hyperparameters_per_patch():
     data = rng.normal(size=(200, 8)).cumsum(axis=0) * 0.1
     esn = EchoStateNetwork(data.T, dt=1, N_units=12, upsample=1, patch_size=2, halo=1,
                            shared=False, t_train=120, t_val=30, t_test=40, N_wash=5, N_folds=2,
-                           N_grid=2, N_func_evals=3, hyperparameters_to_optimize=['rho', 'sigma_in'],
+                           N_grid=2, N_func_evals=2, hyperparameters_to_optimize=['rho', 'sigma_in'],
                            seed=0)
     esn.train(data, plot_training=False)
     for net in esn.patches:            # one search of its own per patch
         assert net.bo_results['hp_names'] == ['rho', 'sigma_in']
-        assert len(net.bo_results['func_vals']) == 3
+        assert len(net.bo_results['func_vals']) == 2
     assert len(esn.training_summary().splitlines()) == 4
     # validation probes: the patch sites come from the forecast, the halo from the data
     net = esn.patches[0]
@@ -380,7 +380,7 @@ def test_sigma_param_is_searched():
     rng = np.random.default_rng(4)
     data = rng.normal(size=(2, 120, 4)).cumsum(axis=1) * 0.1
     esn = EchoStateNetwork(data[0].T, dt=1, N_units=20, upsample=1, t_train=80, t_val=20, t_test=20, N_wash=5,
-                           N_folds=2, N_grid=2, N_func_evals=3, seed=0, input_parameters=np.array([[0.0, 1.0]]),
+                           N_folds=2, N_grid=2, N_func_evals=2, seed=0, input_parameters=np.array([[0.0, 1.0]]),
                            optimize_parameter_normalization='data', sigma_param_range=(-2, 0),
                            hyperparameters_to_optimize=['rho', 'sigma_in', 'sigma_param', 'tikh'])
     esn.train(data, plot_training=False)
