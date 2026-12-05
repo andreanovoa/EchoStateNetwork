@@ -65,7 +65,7 @@ JFM). The scale follows `norm_method`:
 | `norm_method` | Scale of each input |
 |---|---|
 | `'range'` (default) | its range, maximum minus minimum |
-| `'range_common'` | the largest range of the inputs, one number for every input |
+| `'range_common'` | the largest range of the state inputs, one number for every state input |
 | `'std'` | its standard deviation |
 | `'max'` | its maximum minus its mean |
 | `'mean'` | its mean absolute deviation from the mean |
@@ -75,7 +75,10 @@ With `'range'`, every input spans an interval of length one, so the inputs
 weigh the same in $\mathbf{W}_\mathrm{in}$ whatever their amplitude. With
 `'range_common'`, the inputs keep their relative sizes, e.g. the energy
 ordering of POD coefficients, and the largest one spans an interval of length
-one. With `None`, $b_\mathrm{in}$ and $\sigma_\mathrm{in}$ act on the scale of
+one. Parameter columns normalized from the data
+(`optimize_parameter_normalization='data'`) take their own ranges, as with
+`'range'`: their units are not those of the state. With `None`, $b_\mathrm{in}$
+and $\sigma_\mathrm{in}$ act on the scale of
 the raw data.
 
 For a *parametric* ESN, `input_parameters` appends parameter columns to the
