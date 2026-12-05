@@ -543,6 +543,13 @@ def test_range_common_and_an_uncentred_input_keep_the_scale_of_range():
     common.train(data, plot_training=False)
     np.testing.assert_array_equal(common.shift, ranged.shift)
     np.testing.assert_allclose(common.norm, np.full(3, ranged.norm.max()))
+    # parameter columns normalized from the data keep their own ranges, one per column
+    params = dict(input_parameters=np.array([[2.0, 4.0, 8.0], [0.0, 0.1, 0.3]]),
+                  optimize_parameter_normalization='data')
+    common = EchoStateNetwork(data[0].T, norm_method='range_common', **options, **params)
+    common.train(data, plot_training=False)
+    np.testing.assert_allclose(common.norm[:3], np.full(3, ranged.norm.max()))
+    np.testing.assert_allclose(common.norm[3:], [6.0, 0.3])
 
     rng = np.random.default_rng(3)
     data = rng.normal(size=(3, 80, 2)) + 5.0

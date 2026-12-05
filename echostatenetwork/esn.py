@@ -421,7 +421,7 @@ class EchoStateNetwork:
     t_test = 0.5
     upsample = 5
     Win_type = 'sparse_dense_bias'
-    norm_method = 'range'   # 'range', 'range_common' (the largest range for every component), 'std', 'max', 'mean', None
+    norm_method = 'range'   # 'range', 'range_common' (one range for the state), 'std', 'max', 'mean', None
     # centre_input: True subtracts the training mean from the input (shift); False scales it by norm_method only,
     # with shift = 0, as Eq. (4.1) of Nóvoa et al. (2024, JFM). It also applies to parameter columns normalized
     # from the data (optimize_parameter_normalization='data').
@@ -3217,8 +3217,11 @@ class EchoStateNetwork:
                 # the search: sigma_in then scales state and parameters alike, and the search keeps its dimensions
                 params = (np.concatenate([u[:, N_obs:] for u in U_wtv], axis=0) if is_ragged
                           else np.asarray(U_wtv)[..., N_obs:N_obs + N_param])
+                # range_common keeps the relative sizes of the state components; the parameters, in units of
+                # their own, take their own ranges, not one scale shared with the state or with each other
+                method = 'range' if self.norm_method == 'range_common' else self.norm_method
                 norm_param, shift_param = (np.ravel(v) for v in EchoStateNetwork._set_norm(
-                    np.reshape(params, (1, -1, N_param)), method=self.norm_method))
+                    np.reshape(params, (1, -1, N_param)), method=method))
                 if not self.centre_input:
                     shift_param = np.zeros_like(shift_param)
             elif (mode and getattr(self, '_norm', None) is not None
