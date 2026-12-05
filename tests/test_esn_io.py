@@ -28,7 +28,7 @@ def test_npz_round_trip_is_bitwise_in_closed_loop(tmp_path):
 
 
 def test_parametric_norm_shift_round_trip():
-    esn = _trained(input_parameters=np.array([[0.0, 1.0]]))
+    esn = _trained(input_parameters=np.array([[0.0, 1.0]]), optimize_parameter_normalization='data')
     # tuned parametric normalization lives ONLY in _norm/_shift: pin custom values
     n = esn.norm.copy()
     n[-1] = 3.7
@@ -54,9 +54,10 @@ def test_untrained_esn_round_trip():
     assert not EchoStateNetwork.from_arrays(d).trained
 
 
-def test_arrays_saved_before_the_intercept_left_the_readout_load_unchanged():
+def test_stores_and_pickles_written_before_0_7_load_unchanged():
     # before 0.7, the last row of Wout multiplied the output bias, bias_out, and the input bias was inside the input
-    # scaling without an entry scale_bias_in: such a store gives the same network, with the intercept beside Wout
+    # scaling without an entry scale_bias_in: such a store, or such a pickle, gives the same network, with the
+    # intercept beside Wout
     data = np.random.default_rng(3).normal(size=(200, 3)).cumsum(axis=0) * 0.1
     esn = EchoStateNetwork(data.T, dt=1, N_units=20, upsample=1, t_train=120, t_val=30, t_test=0, N_wash=5,
                            hyperparameters_to_optimize=[], scale_bias_in=True, sigma_in=0.3, seed=0)
@@ -73,14 +74,7 @@ def test_arrays_saved_before_the_intercept_left_the_readout_load_unchanged():
         for a, b in zip(back.step(u, r), esn.step(u, r)):
             np.testing.assert_allclose(a, b, rtol=1e-13)
     assert EchoStateNetwork(data.T).scale_bias_in is False            # the default: the bias outside sigma_in
-
-
-def test_a_network_pickled_before_the_intercept_left_the_readout_unpickles_unchanged():
-    data = np.random.default_rng(3).normal(size=(200, 3)).cumsum(axis=0) * 0.1
-    esn = EchoStateNetwork(data.T, dt=1, N_units=20, upsample=1, t_train=120, t_val=30, t_test=0, N_wash=5,
-                           hyperparameters_to_optimize=[], scale_bias_in=True, sigma_in=0.3, seed=0)
-    esn.train(data, plot_training=False)
-    u, r = data[7].reshape(-1, 1), np.random.default_rng(4).normal(size=(esn.N_units, 1))
+    # the pickle
     old = EchoStateNetwork.__new__(EchoStateNetwork)       # the attributes that a version before 0.7 pickled
     state = {k: v for k, v in esn.__getstate__().items() if k not in ('_intercept', '_intercept_apart', 'scale_bias_in')}
     state.update(_Wout=np.vstack([esn.Wout, esn.intercept / 2.0]), bias_out=np.array([2.0]))
@@ -95,38 +89,8 @@ def test_a_network_pickled_before_the_intercept_left_the_readout_unpickles_uncha
     assert back.scale_bias_in is False
     np.testing.assert_array_equal(back.step(u, r)[0], new.step(u, r)[0])
 
-
-def test_centre_input_survives_npz(tmp_path):
-    data = np.random.default_rng(7).normal(size=(200, 3)) + 3.0
-    esn = EchoStateNetwork(data.T, dt=1, N_units=10, upsample=1, t_test=0, N_wash=5, hyperparameters_to_optimize=[],
-                           centre_input=False, wash_from_rest=False, scale_bias_in=True)
-    esn.train(data, plot_training=False)
-    back = npz_round_trip(esn, tmp_path)
-    assert back.centre_input is False
-    assert back.wash_from_rest is False
-    assert back.scale_bias_in is True
-    np.testing.assert_array_equal(back.shift, 0.0)
-
-
-def test_a_network_without_normalization_survives_npz(tmp_path):
-    # norm_method=None was stored as an object array, which np.load(allow_pickle=False) refuses
-    data = np.random.default_rng(5).normal(size=(200, 3)).cumsum(axis=0) * 0.1
-    esn = EchoStateNetwork(data.T, dt=1, N_units=10, upsample=1, t_test=0, N_wash=5, hyperparameters_to_optimize=[],
-                           norm_method=None)
-    esn.train(data, plot_training=False)
-    assert esn.to_arrays()['norm_method'] == 'None'
-    back = npz_round_trip(esn, tmp_path)
-    assert back.norm_method is None
-    assert back.wash_from_rest is True
-    assert back.centre_input
-    u, r = data[7].reshape(-1, 1), np.random.default_rng(6).normal(size=(esn.N_units, 1))
-    np.testing.assert_array_equal(back.step(u, r)[0], esn.step(u, r)[0])
-
-
-def test_a_network_pickled_with_the_defaults_before_0_7_keeps_them():
     # before 0.7, a network that kept the class defaults did not pickle them: its input matrix was sparse, its input
     # bias 0.1 and its washouts started from r = 0. Unpickled, it keeps all three, whatever the defaults of this version
-    data = np.random.default_rng(3).normal(size=(200, 3)).cumsum(axis=0) * 0.1
     esn = EchoStateNetwork(data.T, dt=1, N_units=20, upsample=1, t_train=120, t_val=30, t_test=0, N_wash=5,
                            hyperparameters_to_optimize=[], scale_bias_in=True, sigma_in=0.3, seed=0,
                            bias_in=np.array([0.1]), wash_from_rest=False, Win_type='sparse')
@@ -150,3 +114,30 @@ def test_a_network_pickled_with_the_defaults_before_0_7_keeps_them():
     # a store written before the option existed washes from r = 0 too
     arrays = {k: v for k, v in esn.to_arrays().items() if k != 'wash_from_rest'}
     assert EchoStateNetwork.from_arrays(arrays).wash_from_rest is False
+
+
+def test_input_options_survive_npz(tmp_path):
+    # centre_input, wash_from_rest and scale_bias_in; and norm_method=None, which was stored as an object array, which
+    # np.load(allow_pickle=False) refuses
+    data = np.random.default_rng(7).normal(size=(200, 3)) + 3.0
+    esn = EchoStateNetwork(data.T, dt=1, N_units=10, upsample=1, t_test=0, N_wash=5, hyperparameters_to_optimize=[],
+                           centre_input=False, wash_from_rest=False, scale_bias_in=True)
+    esn.train(data, plot_training=False)
+    back = npz_round_trip(esn, tmp_path)
+    assert back.centre_input is False
+    assert back.wash_from_rest is False
+    assert back.scale_bias_in is True
+    np.testing.assert_array_equal(back.shift, 0.0)
+
+    data = np.random.default_rng(5).normal(size=(200, 3)).cumsum(axis=0) * 0.1
+    esn = EchoStateNetwork(data.T, dt=1, N_units=10, upsample=1, t_test=0, N_wash=5, hyperparameters_to_optimize=[],
+                           norm_method=None)
+    esn.train(data, plot_training=False)
+    assert esn.to_arrays()['norm_method'] == 'None'
+    back = npz_round_trip(esn, tmp_path)
+    assert back.norm_method is None
+    assert back.wash_from_rest is True
+    assert back.centre_input
+    u, r = data[7].reshape(-1, 1), np.random.default_rng(6).normal(size=(esn.N_units, 1))
+    np.testing.assert_array_equal(back.step(u, r)[0], esn.step(u, r)[0])
+

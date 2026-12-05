@@ -7,13 +7,15 @@ from echostatenetwork import EchoStateNetwork
 
 
 def _trained(parametric=False, **kw):
-    """A small network trained on a random walk (two segments at two parameters when parametric)."""
+    """A small network trained on a random walk (two segments at two parameters when parametric, normalized from the
+    data without a search)."""
     rng = np.random.default_rng(0)
     data = rng.normal(size=(2, 120, 3)).cumsum(axis=1) / 5
     opts = dict(dt=1, N_units=25, upsample=1, t_train=60, t_val=20, t_test=10, N_wash=5, sigma_in=0.1,
                 hyperparameters_to_optimize=[], seed=0, **kw)
     if parametric:
-        esn = EchoStateNetwork(data[0].T, input_parameters=np.array([[0.5, 1.5]]), **opts)
+        esn = EchoStateNetwork(data[0].T, input_parameters=np.array([[0.5, 1.5]]),
+                               optimize_parameter_normalization='data', **opts)
         esn.train(data, plot_training=False)
     else:
         esn = EchoStateNetwork(data[0].T, **opts)
@@ -83,7 +85,8 @@ def test_alignment_of_the_washout_and_the_forecast():
     assert err[0] < 1e-2 < min(err[-1], err[1])
 
 
-def test_ensemble_is_per_column():
+def test_input_parameters_are_per_column_and_restored():
+    # an ensemble with one parameter per member is the members run one at a time
     esn, data = _trained(parametric=True)
     F = np.array([0.6, 1.4, 1.0])
     U = np.stack([data[:8], data[2:10], data[4:12]], axis=-1)
@@ -95,10 +98,6 @@ def test_ensemble_is_per_column():
         np.testing.assert_allclose(R[..., j], Rj, rtol=1e-12, atol=1e-13)
         Yfj = esn.forecast(Y[-1][:, j:j + 1], R[-1][:, j:j + 1], 10, input_parameters=f)[0]
         np.testing.assert_allclose(Yf[..., j], Yfj[..., 0], rtol=1e-10, atol=1e-12)
-
-
-def test_input_parameters_are_restored():
-    esn, data = _trained(parametric=True)
     own = esn.input_parameters
     r0 = np.zeros((esn.N_r, 1))
     # a scalar is the same as one column per member; the parameter changes the output
