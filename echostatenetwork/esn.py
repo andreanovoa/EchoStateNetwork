@@ -792,7 +792,8 @@ class EchoStateNetwork:
         if not self.__dict__.pop('_intercept_apart', False):
             # pickled before 0.7: the last row of Wout multiplies the output bias, and the input bias is inside
             # the input scaling unless the network says otherwise. A network that kept the class defaults of then
-            # did not pickle them: its input bias is 0.1, and its washouts start from r = 0
+            # did not pickle them: its input matrix is sparse, its input bias is 0.1, and its washouts start from r = 0
+            self.__dict__.setdefault('Win_type', 'sparse')
             self.__dict__.setdefault('scale_bias_in', True)
             self.__dict__.setdefault('bias_in', np.array([0.1]))
             self.__dict__.setdefault('wash_from_rest', False)
