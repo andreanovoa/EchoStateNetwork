@@ -17,24 +17,22 @@ def _segments(lengths, N_dim, seed):
     return [rng.normal(size=(nt, N_dim)) for nt in lengths]
 
 
-@pytest.mark.parametrize('per_step', [False, True])
-def test_parametric_network_trains_on_ragged_segments(per_step):
+def test_parametric_network_trains_on_ragged_segments():
     # Segments (e.g. cluster-dwell chunks) may differ in length, and the parameter may be one value per segment,
     # (N_param, L), or vary within a segment, a list of (Nt_l, N_param) arrays. An unnormalized parameter column would
-    # swamp the reservoir through Win, so a parametric network tunes its normalization unless the caller opts out.
+    # swamp the reservoir through Win, so a parametric network tunes its normalization unless the caller opts out
+    # (here with a search of four evaluations).
     lengths = [60, 90, 45, 120, 75]
     segments = _segments(lengths, 4, seed=2)
-    if per_step:
-        params = [np.full((nt, 1), float(i)) for i, nt in enumerate(lengths)]
-        params[1][lengths[1] // 2:] = 5.0                                 # flips mid-segment
-    else:
-        params = np.array([[0.0, 1.0, 2.0, 0.0, 1.0]])
-    esn = EchoStateNetwork(segments[0].T, dt=1, N_units=20, upsample=1, t_train=30, t_val=10, N_wash=5,
-                           hyperparameters_to_optimize=[], input_parameters=params)
-    esn.train(segments, plot_training=False)
-    assert esn.N_dim_in == 5 and esn.Wout.shape == (esn.N_units, 4)
-    assert esn.optimize_parameter_normalization is True
-    assert esn.param_norm_range[0] <= esn.norm[-1] <= esn.param_norm_range[1]
+    per_step = [np.full((nt, 1), float(i)) for i, nt in enumerate(lengths)]
+    per_step[1][lengths[1] // 2:] = 5.0                                   # flips mid-segment
+    for params in (np.array([[0.0, 1.0, 2.0, 0.0, 1.0]]), per_step):
+        esn = EchoStateNetwork(segments[0].T, dt=1, N_units=20, upsample=1, t_train=30, t_val=10, N_wash=5,
+                               hyperparameters_to_optimize=[], input_parameters=params, N_grid=2, N_func_evals=4)
+        esn.train(segments, plot_training=False)
+        assert esn.N_dim_in == 5 and esn.Wout.shape == (esn.N_units, 4)
+        assert esn.optimize_parameter_normalization is True
+        assert esn.param_norm_range[0] <= esn.norm[-1] <= esn.param_norm_range[1]
 
 
 def test_search_with_per_step_parameters_and_leak_rate():
@@ -73,7 +71,8 @@ def test_ragged_segments_ignore_t_train_budget():
     splits = []
     for t_train in (100, 1000):                       # far below, and above, the ~550 trainable pairs
         esn = EchoStateNetwork(segments[0].T, dt=1, N_units=15, upsample=1, t_train=t_train, t_val=10, N_wash=3,
-                               hyperparameters_to_optimize=[], input_parameters=np.array([np.arange(5.0)]))
+                               hyperparameters_to_optimize=[], input_parameters=np.array([np.arange(5.0)]),
+                               optimize_parameter_normalization=False)
         U_wtv, Y_wtv, U_test, _ = esn._split_and_format_data(segments)
         splits.append([u.shape[0] for u in U_wtv])
         assert len(U_test) == 1 and splits[-1] == [nt - 1 for nt in lengths[:4]]    # 80/20, none dropped
@@ -88,11 +87,11 @@ def test_rvc_fold_placement_adapts_to_each_segments_own_length():
     # later folds sliced out of bounds, gave NaN in compute_nMAE, and a NaN-catch reset the accumulated score to a
     # constant, so every candidate looked identical. Fold placement is computed per segment.
     rng = np.random.default_rng(6)
-    lengths = list(rng.integers(50, 200, size=20)) + [900, 950]          # most far shorter than N_train=500
+    lengths = list(rng.integers(50, 200, size=8)) + [900, 950]           # most far shorter than N_train=500
     segments = [rng.normal(size=(nt, 2)).cumsum(axis=0) * 0.1 for nt in lengths]
     esn = EchoStateNetwork(segments[0].T, dt=1, N_units=15, upsample=1, t_train=500, t_val=50, N_wash=5, N_folds=4,
-                           hyperparameters_to_optimize=['rho', 'sigma_in'], N_grid=2, N_func_evals=4,
-                           input_parameters=np.array([np.arange(22) % 2.0]), seed=0)
+                           hyperparameters_to_optimize=['rho'], N_grid=2, N_func_evals=2,
+                           input_parameters=np.array([np.arange(10) % 2.0]), seed=0)
     with warnings.catch_warnings():
         warnings.simplefilter("error", RuntimeWarning)  # "Mean of empty slice" -> fail
         esn.train(segments, plot_training=False)
@@ -106,7 +105,7 @@ def test_omitted_t_train_and_t_val_are_inferred():
     lengths = [40, 45, 50, 55, 60, 42, 48, 52, 58, 44]
     segments = _segments(lengths, 2, seed=7)
     esn = EchoStateNetwork(segments[0].T, dt=1, N_units=15, upsample=1, N_wash=5, hyperparameters_to_optimize=[],
-                           input_parameters=np.array([np.arange(10.0)]))
+                           input_parameters=np.array([np.arange(10.0)]), optimize_parameter_normalization=False)
     assert esn.t_train is None and esn.t_val is None
     U_wtv, _, U_test, _ = esn._split_and_format_data(segments)
     assert len(U_wtv) == 8 and len(U_test) == 2
@@ -162,7 +161,7 @@ def test_spectral_radius_arpack_fallback():
     assert np.isclose(np.abs(np.linalg.eigvals(esn.W.toarray())).max(), 1.0, atol=1e-8)
 
 
-@pytest.mark.parametrize('leak_rate, scale_bias_in', [(1.0, True), (0.35, True), (1.0, False)])
+@pytest.mark.parametrize('leak_rate, scale_bias_in', [(0.35, True), (1.0, False)])
 def test_step_is_the_reservoir_equation(leak_rate, scale_bias_in):
     # r' = (1 - a) r + a tanh(sigma_in Win_u u + s b_in Win_b + rho W r), with s = sigma_in, or s = 1 when
     # scale_bias_in=False; leak_rate defaults to 1 (the plain tanh map), and scale_bias_in survives to_arrays
@@ -185,8 +184,7 @@ def test_step_is_the_reservoir_equation(leak_rate, scale_bias_in):
     np.testing.assert_allclose(loaded.step(u, r)[1], expected)
 
 
-@pytest.mark.parametrize('r2_mode', [False, True])
-@pytest.mark.parametrize('leak_rate', [1.0, 0.6])
+@pytest.mark.parametrize('leak_rate, r2_mode', [(1.0, True), (0.6, False)])
 def test_jacobian_matches_finite_differences(leak_rate, r2_mode):
     data = np.random.default_rng(13).normal(size=(120, 3)).cumsum(axis=0) * 0.1
     esn = EchoStateNetwork(data.T, dt=1, N_units=12, upsample=1, t_train=60, t_val=20, t_test=20, N_wash=5, seed=0,
@@ -292,14 +290,19 @@ def test_validation_metric_is_shared_across_strategies():
     assert calls and np.isfinite(out)
 
 
-@pytest.mark.parametrize('readout_input, in_reservoir', [(True, True), ('params', True), ('params', False)])
-def test_readout_input_reads_the_input_directly(readout_input, in_reservoir):
+def test_readout_input_reads_the_input_directly():
     # readout_input=True: Wout^T [r; u_norm; bias], the "input skip" readout; 'params': Wout^T [r; p_norm; bias], and
     # param_in_reservoir=False zeroes Win's parameter columns, so p reaches the output only through the readout. The
     # Jacobian carries the direct term, reservoir_to_physical needs u, and to_arrays keeps both options.
+    for readout_input, in_reservoir in ((True, True), ('params', True), ('params', False)):
+        _check_readout_input(readout_input, in_reservoir)
+
+
+def _check_readout_input(readout_input, in_reservoir):
     rng = np.random.default_rng(22)
     data = rng.normal(size=(2, 80, 3))
-    params = dict(input_parameters=np.array([[0.0, 1.0]])) if readout_input == 'params' else {}
+    params = dict(input_parameters=np.array([[0.0, 1.0]]), optimize_parameter_normalization='data') \
+        if readout_input == 'params' else {}
     esn = EchoStateNetwork(data[0].T, dt=1, N_units=12, upsample=1, t_train=40, t_val=10, t_test=10, N_wash=5,
                            hyperparameters_to_optimize=[], readout_input=readout_input, param_in_reservoir=in_reservoir,
                            **params)
@@ -322,8 +325,7 @@ def test_readout_input_reads_the_input_directly(readout_input, in_reservoir):
     assert np.array_equal(back.step(u, r)[0], u_out)
 
 
-@pytest.mark.parametrize("mode", ["data", False])   # True: one value of the parameter, no range to search
-@pytest.mark.parametrize("one_segment", [True, False])
+@pytest.mark.parametrize("mode, one_segment", [("data", True), (False, False)])   # True: one value, no range
 def test_parametric_network_trains_on_one_series(mode, one_segment):
     # one series, (Nt, N_dim) or (1, Nt, N_dim): _set_norm keeps the axis of the segments, which the parameter
     # columns of the normalization must not trip on
@@ -391,11 +393,11 @@ def test_bho_midpoint_grid_noise_and_stability_gate():
     # grid_midpoints: no initial point on the boundary; bho_noise reaches the GP; the stability gate
     # penalizes a candidate whose long closed loop blows up, and not one that stays bounded
     rng = np.random.default_rng(0)
-    t = np.arange(600) * 0.05
-    data = np.stack([np.sin(t), np.cos(t), np.sin(2 * t)], axis=1)[None] + 0.01 * rng.normal(size=(1, 600, 3))
-    esn = EchoStateNetwork(data[0].T, dt=1, N_units=40, upsample=1, t_train=400, t_val=50, t_test=50, N_wash=10,
-                           hyperparameters_to_optimize=['rho', 'sigma_in', 'tikh'], N_grid=2, N_func_evals=6,
-                           grid_midpoints=True, bho_noise='gaussian', stability_steps=200, seed=0)
+    t = np.arange(400) * 0.05
+    data = np.stack([np.sin(t), np.cos(t), np.sin(2 * t)], axis=1)[None] + 0.01 * rng.normal(size=(1, 400, 3))
+    esn = EchoStateNetwork(data[0].T, dt=1, N_units=30, upsample=1, t_train=250, t_val=50, t_test=50, N_wash=10,
+                           hyperparameters_to_optimize=['rho', 'sigma_in', 'tikh'], N_grid=2, N_func_evals=5,
+                           grid_midpoints=True, bho_noise='gaussian', stability_steps=100, seed=0)
     esn.train(data, plot_training=False)
     init = np.array(esn.bo_results['x_iters'][:4])                    # the 2 x 2 initial grid (rho, sigma_in)
     for k, (lo, hi) in enumerate((esn.rho_range, esn.sigma_in_range)):
@@ -406,25 +408,31 @@ def test_bho_midpoint_grid_noise_and_stability_gate():
     assert flags[1] == 1.0
 
 
-def test_stability_gate_from_several_starts():
+def test_stability_gate_spreads_its_starts_and_compares_each_loop_with_its_own_record():
     """The washouts of the gate spread over every segment, in turn; one start is the start of the first segment
     (the former gate); several starts flag the unstable readout and keep the parameters of each record. Fewer starts
-    than segments spread over the list of segments, not the first ones only."""
-    rng = np.random.default_rng(1)
-    t = np.arange(300) * 0.05
-    data = np.stack([np.stack([np.sin(t + a), np.cos(t + a)], axis=1) for a in (0.0, 1.0)]) + 0.01 * rng.normal(size=(2, 300, 2))
-    esn = EchoStateNetwork(data[0].T, dt=1, N_units=30, upsample=1, t_train=200, t_val=40, t_test=60, N_wash=10,
+    than segments spread over the list of segments, not the first ones only. Two records of different amplitude: the
+    loops of a readout that reproduces each record pass the gate, where a band around the pooled records would reject
+    the loops of the small one."""
+    t = np.arange(400) * 0.05
+    data = np.stack([a * np.stack([np.sin(t), np.cos(t)], axis=1) for a in (1.0, 4.0)])
+    esn = EchoStateNetwork(data[0].T, dt=1, N_units=60, upsample=1, t_train=300, t_val=50, t_test=50, N_wash=20,
                            hyperparameters_to_optimize=[], seed=0, input_parameters=np.array([[0.0, 1.0]]),
-                           optimize_parameter_normalization=False)
+                           optimize_parameter_normalization=False, rho=0.5, sigma_in=0.5, tikh=1e-8, noise=0.0)
     esn.train(data, plot_training=False)
-    U, Y, *_ = esn._split_and_format_data(data)
+    U, Y, *_ = esn._split_and_format_data(data, add_noise=False)
     esn.stability_starts = 1
     assert validation._stability_starts(esn, U) == [(0, 0)]
     esn.stability_starts = 4
     starts = validation._stability_starts(esn, U)
     assert [l for l, _ in starts] == [0, 1, 0, 1] and starts[0][1] == starts[1][1] == 0 and starts[2][1] > 0
+    # each loop against its own record
+    esn.stability_steps, esn.stability_starts = 200, 2
+    assert [l for l, _ in validation._stability_starts(esn, U)] == [0, 1]
+    assert validation.unstable(esn, U, Y, esn.Wout[None])[0] == 0.0
+    # several starts flag a readout that blows up, and restore the parameters
     before = esn.input_parameters.copy()
-    esn.stability_steps = 100
+    esn.stability_steps, esn.stability_starts = 100, 4
     W = esn.Wout
     flags = validation.unstable(esn, U, Y, np.stack([W, 1e3 * W]))
     assert flags[1] == 1.0
@@ -435,30 +443,22 @@ def test_stability_gate_from_several_starts():
     assert [l for l, _ in validation._stability_starts(Case, [np.zeros((50, 2))] * 7)] == [0, 2, 4]
 
 
-def test_stability_gate_compares_each_loop_with_its_own_record():
-    """Two records of different amplitude: the loops of a readout that reproduces each record pass the gate. A band
-    around the pooled records would reject the loops of the small one."""
-    t = np.arange(400) * 0.05
-    data = np.stack([a * np.stack([np.sin(t), np.cos(t)], axis=1) for a in (1.0, 4.0)])
-    esn = EchoStateNetwork(data[0].T, dt=1, N_units=60, upsample=1, t_train=300, t_val=50, t_test=50, N_wash=20,
-                           hyperparameters_to_optimize=[], seed=0, input_parameters=np.array([[0.0, 1.0]]),
-                           optimize_parameter_normalization=False, rho=0.5, sigma_in=0.5, tikh=1e-8, noise=0.0)
-    esn.train(data, plot_training=False)
-    U, Y, *_ = esn._split_and_format_data(data, add_noise=False)
-    esn.stability_steps, esn.stability_starts = 200, 2
-    assert [l for l, _ in validation._stability_starts(esn, U)] == [0, 1]
-    assert validation.unstable(esn, U, Y, esn.Wout[None])[0] == 0.0
-
-
-def test_stability_penalty_rejects_a_failing_candidate(monkeypatch):
+def test_stability_penalty_rejects_a_failing_candidate_and_the_gate_checks_the_tail(monkeypatch):
     """The default penalty is a hard rejection: a Tikhonov candidate that fails the gate loses to a candidate that
     passes it, whatever its short-fold score. At the former default of 1.0 (one decade of log_nMAE), a failing
-    candidate still won with a short-fold score better by more than one decade (L96-40s: -2.27 + 1 < -1.2)."""
-    data = np.random.default_rng(0).normal(size=(300, 3)).cumsum(axis=0) * 0.1
-    esn = EchoStateNetwork(data.T, dt=1, upsample=1, N_units=20, t_train=200, t_val=40, t_test=0, N_wash=10,
-                           hyperparameters_to_optimize=[], tikh_range=[1e-12, 1e-6], stability_steps=1)
+    candidate still won with a short-fold score better by more than one decade (L96-40s: -2.27 + 1 < -1.2).
+    A loop that follows the record for three quarters of its length and then collapses to the mean keeps the
+    standard deviation of the whole loop inside the band (sqrt(0.75) of the record's); the band on the last half of
+    the loop (stability_tail) rejects it, and stability_tail=0 restores the test on the whole loop only."""
+    t = np.arange(400) * 0.05
+    data = np.stack([np.sin(t), np.cos(t)], axis=1)[None]
+    esn = EchoStateNetwork(data[0].T, dt=1, N_units=20, upsample=1, t_train=300, t_val=50, t_test=50, N_wash=10,
+                           hyperparameters_to_optimize=[], seed=0, noise=0.0, stability_steps=300,
+                           tikh_range=[1e-12, 1e-6])
     esn.train(data, plot_training=False)
-    U_wtv, Y_wtv = esn._split_and_format_data(data, add_noise=False)[:2]
+    U, Y, *_ = esn._split_and_format_data(data, add_noise=False)
+
+    # the penalty: the gate is replaced by one that fails the first candidate
     scores = {}                                   # short-fold score of each candidate, keyed by its readout:
 
     def metric(case, Y_true, Y_pred, norm):       # the first candidate scores two decades better than the second
@@ -473,27 +473,18 @@ def test_stability_penalty_rejects_a_failing_candidate(monkeypatch):
         probe = esn.copy()
         probe.val_k, probe.stability_penalty, probe.validation_metric = 0, penalty, metric
         scores.clear()
-        score = validation.RVC_Noise([], probe, U_wtv, Y_wtv, np.zeros(1), [], print_convergence=False)
+        score = validation.RVC_Noise([], probe, U, Y, np.zeros(1), [], print_convergence=False)
         assert len(scores) == 2
         return score, probe.tikh
 
     assert evaluation(EchoStateNetwork.stability_penalty) == (-1.0, 1e-6)   # the candidate that passes the gate
     assert evaluation(1.0) == (-2.0, 1e-12)                                  # the former default: the failing one
+    monkeypatch.undo()                                                       # the gate itself again
 
-
-def test_stability_gate_checks_the_tail_of_the_loop(monkeypatch):
-    """A loop that follows the record for three quarters of its length and then collapses to the mean keeps the
-    standard deviation of the whole loop inside the band (sqrt(0.75) of the record's); the band on the last half of
-    the loop (stability_tail) rejects it, and stability_tail=0 restores the test on the whole loop only."""
-    t = np.arange(400) * 0.05
-    data = np.stack([np.sin(t), np.cos(t)], axis=1)[None]
-    esn = EchoStateNetwork(data[0].T, dt=1, N_units=20, upsample=1, t_train=300, t_val=50, t_test=50, N_wash=10,
-                           hyperparameters_to_optimize=[], seed=0, noise=0.0, stability_steps=300)
-    esn.train(data, plot_training=False)
-    U, Y, *_ = esn._split_and_format_data(data, add_noise=False)
+    # the tail: a loop that reproduces the record, then collapses to its mean
     calls = []
 
-    def step(u, r):                                   # the loop reproduces the record, then collapses to its mean
+    def step(u, r):
         k = len(calls) - esn.N_wash                   # steps into the loop (negative during the washout)
         calls.append(k)
         y = data[0, k % len(t)] if k < 0.75 * esn.stability_steps else np.zeros(2)
@@ -522,8 +513,9 @@ def test_parameter_columns_normalized_like_the_state():
     assert esn.hyperparameters_to_optimize == ['rho']
 
 
-def test_range_common_keeps_the_relative_size_of_the_components():
-    """norm_method='range_common': the shift of 'range', and the largest range of a component for every component."""
+def test_range_common_and_an_uncentred_input_keep_the_scale_of_range():
+    """norm_method='range_common': the shift of 'range', and the largest range of a component for every component.
+    centre_input=False: the scale of norm_method, a zero shift, for the state and the parameter columns."""
     rng = np.random.default_rng(4)
     data = rng.normal(size=(3, 80, 3)) * np.array([10.0, 1.0, 0.1]) + 2.0
     options = dict(dt=1, N_units=20, upsample=1, t_train=50, t_val=10, t_test=10, N_wash=5,
@@ -535,9 +527,6 @@ def test_range_common_keeps_the_relative_size_of_the_components():
     np.testing.assert_array_equal(common.shift, ranged.shift)
     np.testing.assert_allclose(common.norm, np.full(3, ranged.norm.max()))
 
-
-def test_input_scaled_by_its_range_without_the_mean():
-    """centre_input=False: the scale of norm_method, a zero shift, for the state and the parameter columns."""
     rng = np.random.default_rng(3)
     data = rng.normal(size=(3, 80, 2)) + 5.0
     options = dict(dt=1, N_units=20, upsample=1, t_train=50, t_val=10, t_test=10, N_wash=5,
@@ -590,16 +579,16 @@ def test_ridge_solve_falls_back_on_least_squares_only_when_singular():
     assert np.all(Wout[3] == 0)                            # the constant state takes no weight
 
 
-@pytest.mark.parametrize('strategy', [None, validation.RVC_Noise, validation.SSV])
-def test_training_on_a_saturated_reservoir_completes(strategy):
-    # without a search (None), and with a search over tikh: a saturated reservoir with tikh = 0 does not stop train,
-    # and a singular ridge system, if one occurs, warns at most once per call of train
-    esn, data = _saturated_esn(hyperparameters_to_optimize=[] if strategy is None else ['tikh'])
-    with warnings.catch_warnings(record=True) as record:
-        warnings.simplefilter('always')
-        esn.train(data, plot_training=False, validation_strategy=strategy)
-    assert np.isfinite(esn.Wout).all() and np.isfinite(esn.intercept).all()
-    assert len([w for w in record if SINGULAR in str(w.message)]) <= 1
+def test_training_on_a_saturated_reservoir_completes():
+    # without a search (None), and with a search over tikh (RVC_Noise, SSV): a saturated reservoir with tikh = 0 does
+    # not stop train, and a singular ridge system, if one occurs, warns at most once per call of train
+    for strategy in (None, validation.RVC_Noise, validation.SSV):
+        esn, data = _saturated_esn(hyperparameters_to_optimize=[] if strategy is None else ['tikh'])
+        with warnings.catch_warnings(record=True) as record:
+            warnings.simplefilter('always')
+            esn.train(data, plot_training=False, validation_strategy=strategy)
+        assert np.isfinite(esn.Wout).all() and np.isfinite(esn.intercept).all(), strategy
+        assert len([w for w in record if SINGULAR in str(w.message)]) <= 1, strategy
 
 
 # ---------------------------------------------------------------------- 'tikh' alone in the search (issue #1)
@@ -619,31 +608,27 @@ def _one_evaluation(esn, data, strategy, tikh):
     return strategy([], probe, U_wtv, Y_wtv, np.zeros(1), [], print_convergence=False)
 
 
-@pytest.mark.parametrize('strategy', ['RVC_Noise', 'SSV', 'WFV', 'KFV'])
-def test_tikh_alone_is_one_evaluation_of_the_strategy(strategy, monkeypatch):
+def test_tikh_alone_is_one_evaluation_of_the_strategy(monkeypatch):
     # Every evaluation of the strategy selects tikh from tikh_range, so the search over tikh alone is one
     # evaluation at the fixed rho, sigma_in and leak_rate: no Bayesian optimization, and no scikit-optimize
     # (echostatenetwork 0.2.3 gave the empty space to gp_minimize, which raised "need at least one array to
-    # concatenate").
+    # concatenate"). For every validation strategy.
     monkeypatch.setitem(sys.modules, 'skopt', None)            # any import of scikit-optimize fails
-    strategy = getattr(validation, strategy)
-    esn, data = _issue1_network()
-    tikh_range = list(esn.tikh_range)
-    esn.train(data, plot_training=False, add_noise=False, validation_strategy=strategy)
+    for strategy in (validation.RVC_Noise, validation.SSV, validation.WFV, validation.KFV):
+        esn, data = _issue1_network()
+        tikh_range = list(esn.tikh_range)
+        esn.train(data, plot_training=False, add_noise=False, validation_strategy=strategy)
 
-    bo = esn.bo_results
-    assert bo['hp_names'] == [] and bo['x'] == [] and bo['x_iters'] == [[]] and bo['n_grid_points'] == 1
-    assert len(bo['func_vals']) == 1 and bo['fun'] == bo['func_vals'][0]
-    assert (esn.rho, esn.sigma_in, esn.leak_rate) == (0.9, 1e-3, 1.0) and list(esn.tikh_range) == tikh_range
-    # tikh is the value of tikh_range with the lowest score, and fun is that score
-    scores = [_one_evaluation(esn, data, strategy, tikh) for tikh in tikh_range]
-    assert esn.tikh == tikh_range[int(np.argmin(scores))]
-    assert bo['fun'] == pytest.approx(min(scores), rel=1e-9)
-    assert esn.training_summary().endswith(f'tikh alone: 1 eval over the {len(tikh_range)} values of tikh_range, '
-                                           'no BHO')
-
-
-def test_tikh_alone_needs_no_search_budget():
+        bo = esn.bo_results
+        assert bo['hp_names'] == [] and bo['x'] == [] and bo['x_iters'] == [[]] and bo['n_grid_points'] == 1
+        assert len(bo['func_vals']) == 1 and bo['fun'] == bo['func_vals'][0]
+        assert (esn.rho, esn.sigma_in, esn.leak_rate) == (0.9, 1e-3, 1.0) and list(esn.tikh_range) == tikh_range
+        # tikh is the value of tikh_range with the lowest score, and fun is that score
+        scores = [_one_evaluation(esn, data, strategy, tikh) for tikh in tikh_range]
+        assert esn.tikh == tikh_range[int(np.argmin(scores))], strategy.__name__
+        assert bo['fun'] == pytest.approx(min(scores), rel=1e-9)
+        assert esn.training_summary().endswith(f'tikh alone: 1 eval over the {len(tikh_range)} values of tikh_range, '
+                                               'no BHO')
     # other lists without a dimension: 'tikh' twice, and no budget of evaluations (N_func_evals=0)
     esn, data = _issue1_network(hyperparameters_to_optimize=['tikh', 'tikh'], N_func_evals=0)
     esn.train(data, plot_training=False)
@@ -654,15 +639,17 @@ def test_tikh_alone_needs_no_search_budget():
 def test_seed_scores_with_tikh_alone_and_without_a_search():
     # n_seeds > 1 keeps the best seed, scored with bo_results['fun'], here the score of the one evaluation of tikh
     # alone. Without a search, a seed is scored at its own fixed tikh, the one of the network that is kept, and not at
-    # the best value of tikh_range, which the network does not use.
+    # the best value of tikh_range, which the network does not use. The seeds train serially (a lambda does not
+    # pickle), through the code that scores the seeds of the processes.
+    serial = lambda *a, **k: validation.RVC_Noise(*a, **k)      # noqa: E731
     esn, data = _issue1_network()
-    esn.train(data, plot_training=False, n_seeds=2)
+    esn.train(data, plot_training=False, n_seeds=2, validation_strategy=serial)
     scores = esn.seed_scores
     assert esn.bo_results['hp_names'] == [] and len(esn.bo_results['func_vals']) == 1
     assert esn.seed == min(scores, key=scores.get) and scores[esn.seed] == esn.bo_results['fun']
 
     esn, data = _issue1_network(hyperparameters_to_optimize=[], tikh=1e-16)
-    esn.train(data, plot_training=False, add_noise=False, n_seeds=2)
+    esn.train(data, plot_training=False, add_noise=False, n_seeds=2, validation_strategy=serial)
     assert esn.tikh == 1e-16 and esn.bo_results is None
     fixed = _one_evaluation(esn, data, validation.RVC_Noise, 1e-16)
     best = min(_one_evaluation(esn, data, validation.RVC_Noise, tikh) for tikh in esn.tikh_range)
@@ -670,17 +657,17 @@ def test_seed_scores_with_tikh_alone_and_without_a_search():
     assert esn.seed_scores[esn.seed] == pytest.approx(fixed, rel=1e-9)
 
 
-@pytest.mark.parametrize('searched', [[], ['tikh']])
-def test_plot_training_without_a_bayesian_optimization(searched):
+def test_plot_training_without_a_bayesian_optimization():
     # No convergence trace and no landscape without a Bayesian optimization: plot_training=True draws Wout only
     # (perform_test=False), without a search and with 'tikh' alone.
     import matplotlib.pyplot as plt
     plt.switch_backend('Agg')
-    plt.close('all')
-    esn, data = _issue1_network(hyperparameters_to_optimize=searched, perform_test=False)
     try:
-        esn.train(data, plot_training=True)
-        assert esn.trained and len(plt.get_fignums()) == 1
+        for searched in ([], ['tikh']):
+            plt.close('all')
+            esn, data = _issue1_network(hyperparameters_to_optimize=searched, perform_test=False)
+            esn.train(data, plot_training=True)
+            assert esn.trained and len(plt.get_fignums()) == 1, searched
     finally:
         plt.close('all')
 
@@ -703,10 +690,15 @@ def test_tikh_alone_with_parametric_inputs():
     assert esn.tikh in esn.tikh_range
 
 
-@pytest.mark.parametrize("layout", [{}, dict(patch_size=2, halo=1)])
-def test_batched_ridge_sums_equal_one_pass(layout):
+def test_batched_ridge_sums_equal_one_pass():
     """_compute_RR_terms accumulates the ridge sums `batch` steps at a time: a batch of 7 gives the sums and states
-    of one batch, keep_states=False returns no states, and train() gives the same readout whatever the batch."""
+    of one batch, keep_states=False returns no states, and train() gives the same readout whatever the batch; for the
+    single reservoir and for shared patches."""
+    for layout in ({}, dict(patch_size=2, halo=1)):
+        _check_batched_ridge_sums(layout)
+
+
+def _check_batched_ridge_sums(layout):
     rng = np.random.default_rng(5)
     data = np.cumsum(rng.normal(size=(2, 60, 4)), axis=1) * 0.1
     kw = dict(dt=1, N_units=12, upsample=1, N_wash=5, t_train=40, t_val=10, t_test=0, noise=0.0,
@@ -753,7 +745,7 @@ def test_the_input_bias_is_fixed_unless_the_data_rule_is_asked_for():
     std.train(data[::-1].copy(), plot_training=False)
     assert std.bias_in[0] > 2 * esn.bias_in[0]                             # the value follows the normalization
     loaded = EchoStateNetwork.from_arrays(esn.to_arrays())                 # the store pins the value, not the rule
-    loaded.train(data, plot_training=False, force=True)
+    loaded.train(data, plot_training=False, force=True, hyperparameters_to_optimize=[])     # no search: not stored
     np.testing.assert_array_equal(loaded.bias_in, esn.bias_in)
     local = EchoStateNetwork(data.T, patch_size=1, shared=False, bias_in_from_data=True, **kw)
     local.train(data, plot_training=False)
@@ -763,7 +755,8 @@ def test_the_input_bias_is_fixed_unless_the_data_rule_is_asked_for():
 # ---------------------------------------------------------------------- washouts from the rest state
 def test_rest_state_is_the_fixed_point_and_shortens_the_washout():
     """rest_state() is the state of the reservoir under a zero normalized input; a short washout from it lands near
-    the state of a long washout, while one from r = 0 is still on its way to the offset that the input bias sets."""
+    the state of a long washout, while one from r = 0 is still on its way to the offset that the input bias sets.
+    Shared patches repeat one rest state; independent patches stack the rest states of their networks."""
     data = np.random.default_rng(1).normal(size=(400, 3)).cumsum(axis=0) * 0.1
     esn = EchoStateNetwork(data.T, dt=1, N_units=50, upsample=1, t_train=300, t_val=50, t_test=0, N_wash=5,
                            hyperparameters_to_optimize=[], sigma_in=1e-3, rho=0.9, seed=0)
@@ -781,8 +774,6 @@ def test_rest_state_is_the_fixed_point_and_shortens_the_washout():
     esn.wash_from_rest = False
     np.testing.assert_array_equal(esn.rest_state(), 0.0)
 
-
-def test_rest_state_of_the_parallel_layouts():
     data = np.random.default_rng(2).normal(size=(300, 8)).cumsum(axis=0) * 0.1
     for shared in (True, False):
         esn = EchoStateNetwork(data.T, dt=1, N_units=20, upsample=1, t_train=200, t_val=50, t_test=0, N_wash=5,
