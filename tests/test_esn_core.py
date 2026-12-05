@@ -804,3 +804,46 @@ def test_rest_state_is_the_fixed_point_and_shortens_the_washout():
             np.testing.assert_array_equal(rest[:20], rest[20:])
         else:
             np.testing.assert_allclose(rest[20:, 0], esn.patches[1].rest_state()[:, 0])
+
+
+def test_rest_state_beyond_the_unit_spectral_radius_is_a_fixed_point_or_warns(monkeypatch):
+    """With rho >= 1 the fixed-point iteration need not converge: Newton steps then find the rest state, and a
+    rest state not found is said, not returned silently. The rest state is computed once per reservoir and set of
+    hyperparameters."""
+    data = np.random.default_rng(1).normal(size=(300, 3)).cumsum(axis=0) * 0.1
+    esn = EchoStateNetwork(data.T, dt=1, N_units=50, upsample=1, t_train=200, t_val=50, t_test=0, N_wash=5,
+                           hyperparameters_to_optimize=[], sigma_in=1e-3, rho=1.5, seed=0)
+    esn.train(data, plot_training=False)
+    for rho in (1.5, 10.0):                                  # the iteration oscillates for both
+        esn.rho = rho
+        rest = esn.rest_state()
+        _, r = esn.step(esn.shift.reshape(-1, 1), rest)
+        np.testing.assert_allclose(r, rest, atol=1e-10)
+    assert esn.rest_state() is not rest and len(esn._rest_cache['states']) == 2       # copies of the cached states
+    assert '_rest_cache' not in esn.__getstate__()
+
+    def no_solve(*args, **kwargs):
+        raise np.linalg.LinAlgError
+    monkeypatch.setattr(np.linalg, 'solve', no_solve)
+    esn.rho = 3.0
+    with pytest.warns(UserWarning, match='no fixed point found'):
+        esn.rest_state()
+
+
+def test_rest_state_of_a_parametric_network_rests_at_its_parameters():
+    """The first input of a washout gives the parameter rows of the rest state: every column rests at its own
+    parameters, and an open loop starts there."""
+    rng = np.random.default_rng(5)
+    data = rng.normal(size=(2, 120, 2)).cumsum(axis=1) * 0.1
+    esn = EchoStateNetwork(data[0].T, dt=1, N_units=30, upsample=1, t_train=80, t_val=20, t_test=0, N_wash=5,
+                           input_parameters=np.array([[1.0, 3.0]]), optimize_parameter_normalization='data',
+                           sigma_in=0.01, hyperparameters_to_optimize=[], seed=0)
+    esn.train(data, plot_training=False)
+    u0 = np.vstack([np.repeat(esn.shift[:2, None], 2, axis=1), [[1.0, 3.0]]])    # zero state, two parameters
+    rest = esn.rest_state(2, u0)
+    _, r = esn.step(u0, rest)
+    np.testing.assert_allclose(r, rest, atol=1e-10)
+    assert np.max(np.abs(rest[:, 0] - rest[:, 1])) > 1e-3
+    np.testing.assert_allclose(esn.rest_state(1, u0[:, 1]), rest[:, 1:])
+    Y, R = esn.open_loop(np.zeros((1, 2)) + esn.shift[:2], input_parameters=3.0)
+    np.testing.assert_allclose(R[0], rest[:, 1], atol=1e-10)

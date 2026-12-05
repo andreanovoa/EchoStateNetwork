@@ -773,6 +773,7 @@ class EchoStateNetwork:
         """Pickle (also `copy`): the attributes of the network, and `dt_ESN`, which echostatenetwork 0.2.3 and
         earlier store and read, so that they load a network pickled by this version."""
         state = self.__dict__.copy()
+        state.pop('_rest_cache', None)                      # holds the matrices again; rebuilt on demand
         if '_dt_data' in state:
             state['dt_ESN'] = self.dt_ESN
         # the conventions of this version, stored so that `__setstate__` tells them from those of a network
@@ -1422,25 +1423,103 @@ class EchoStateNetwork:
             shift[:self.N_units] = self._readout_states(r[:, None])[:, 0]
         return shift
 
-    def _rest_units(self):
+    def _rest_units(self, params=None):
         """State ``(N_units,)`` of one reservoir resting on a zero normalized input: the fixed point of the update
-        driven by the input bias alone. None before the reservoir is generated."""
+        driven by the input bias alone; ``(N_units, n_cols)`` when `params`, raw parameters ``(N_param, n_cols)``,
+        drive the parameter columns too (with `param_in_reservoir`). None before the reservoir is generated.
+        Per-member hyperparameters enter by their mean.
+
+        The leaky update converges to the fixed point as ``(1 - alpha + alpha rho max|tanh'|)^k``, so not always
+        when ``rho >= 1``; Newton steps on ``r = tanh(pre + rho W r)`` then find it, and the closest state found
+        is returned with a warning if they fail too. The result is cached until the matrices or the
+        hyperparameters change."""
         if not hasattr(self, '_W') or not hasattr(self, '_Win'):
             return None
-        Win = self._Win
-        w_b = np.ravel(np.asarray(Win[:, [-1]].todense() if hasattr(Win, 'todense') else Win[:, [-1]], dtype=float))
         sigma_in, rho, alpha = (float(np.mean(x)) for x in (self.sigma_in, self.rho, self.leak_rate))
-        pre = float(np.ravel(self.bias_in)[0]) * (sigma_in if self.scale_bias_in else 1.0) * w_b
+        bias = float(np.ravel(self.bias_in)[0])
+        n_par = self._n_param(self.input_parameters) if self.input_parameters is not None else 0
+        if params is not None and n_par and self.param_in_reservoir:
+            params = np.asarray(params, dtype=float).reshape(n_par, -1)
+            params = (params - self.shift[-n_par:, None]) / self.norm[-n_par:, None]
+        else:
+            params = None
+        sigma_param = sigma_in if self.sigma_param is None else float(np.mean(self.sigma_param))
+        key = (sigma_in, rho, alpha, bias, bool(self.scale_bias_in), sigma_param,
+               None if params is None else (params.shape, params.tobytes()))
+        cache = self.__dict__.get('_rest_cache')
+        if cache is None or cache['W'] is not self._W or cache['Win'] is not self._Win:
+            cache = self.__dict__['_rest_cache'] = {'W': self._W, 'Win': self._Win, 'states': {}}
+        if key in cache['states']:
+            return cache['states'][key].copy()
+
+        Win = self._Win
+        Win = np.asarray(Win.todense() if hasattr(Win, 'todense') else Win, dtype=float)
+        pre = (bias * (sigma_in if self.scale_bias_in else 1.0) * Win[:, -1])[:, None]
+        if params is not None:
+            pre = pre + sigma_param * Win[:, -1 - n_par:-1] @ params
         r = np.zeros_like(pre)
-        for _ in range(2000):                  # converges as (1 - alpha + alpha rho)^k
-            r_new = (1 - alpha) * r + alpha * np.tanh(pre + rho * (self._W @ r))
-            done = np.max(np.abs(r_new - r)) < 1e-14
-            r = r_new
-            if done:
+        active = np.arange(r.shape[1])           # every column stops on its own, as it would alone
+        for _ in range(2000):
+            r_a = r[:, active]
+            r_new = (1 - alpha) * r_a + alpha * np.tanh(pre[:, active] + rho * (self._W @ r_a))
+            r[:, active] = r_new
+            active = active[np.max(np.abs(r_new - r_a), axis=0) >= 1e-14]
+            if not active.size:
                 break
+        if active.size:
+            r[:, active] = self._rest_by_newton(r[:, active], pre[:, active], rho)
+        if params is None:
+            r = r[:, 0]
+        if len(cache['states']) >= 16:
+            cache['states'].clear()
+        cache['states'][key] = r
+        return r.copy()
+
+    def _rest_by_newton(self, r, pre, rho):
+        """Damped Newton steps on the pre-activation ``z`` of the rest state, ``z = pre + rho W tanh(z)`` (so that
+        ``r = tanh(z)`` stays in ``(-1, 1)``), column by column, from the last iterate `r` ``(N_units, n_cols)``
+        and from ``z = pre``, for the rest states that the fixed-point iteration does not reach. A column that
+        does not converge keeps the state of smallest residual, with a warning."""
+        W = np.asarray(self._W.todense() if hasattr(self._W, 'todense') else self._W, dtype=float)
+        eye = np.eye(len(r))
+        r = r.copy()
+        for j in range(r.shape[1]):
+            p = pre[:, j]
+
+            def residual(z):
+                return z - p - rho * (W @ np.tanh(z))
+
+            best, size_best = None, np.inf
+            for z in (p + rho * (W @ r[:, j]), p.copy()):
+                G = residual(z)
+                size = np.linalg.norm(G)
+                for _ in range(100):
+                    if size < 1e-13:
+                        break
+                    try:
+                        dz = np.linalg.solve(eye - rho * W * (1 - np.tanh(z) ** 2)[None, :], G)
+                    except np.linalg.LinAlgError:
+                        break
+                    step = 1.0                      # backtracking: halve the step until the residual drops
+                    z_new = z - dz
+                    G_new = residual(z_new)
+                    while step > 1e-8 and np.linalg.norm(G_new) >= (1 - 1e-4 * step) * size:
+                        step /= 2
+                        z_new = z - step * dz
+                        G_new = residual(z_new)
+                    z, G, size = z_new, G_new, np.linalg.norm(G_new)
+                if size < size_best:
+                    best, size_best = z, size
+                if size_best < 1e-13:
+                    break
+            r[:, j] = np.tanh(best)
+            gap = np.max(np.abs(r[:, j] - np.tanh(p + rho * (W @ r[:, j]))))
+            if gap >= 1e-12:
+                _warn(f'rest_state: no fixed point found for rho={rho:.3g} (residual {gap:.1e}); the washout starts '
+                      'from the closest state found')
         return r
 
-    def rest_state(self, n_cols=1):
+    def rest_state(self, n_cols=1, u0=None):
         """Initial reservoir state of a washout, shape ``(N_r, n_cols)``.
 
         With `wash_from_rest` (the default), the state on which the reservoir rests under a zero normalized
@@ -1448,19 +1527,30 @@ class EchoStateNetwork:
         unit; a washout from ``r = 0`` spends its first steps reaching it, a transient larger than the signal when
         `sigma_in` is small and the washout short. Starting at rest leaves only the response to the data. Zero
         when `wash_from_rest` is False or the reservoir is not generated; with independent patches, each patch
-        network takes its own rest state."""
-        r = np.zeros(self.N_r)
-        if self.wash_from_rest:
-            nets = self.patches if getattr(self, 'patches', None) else None
-            if nets:
-                parts = [net._rest_units() for net in nets]
-                if all(p is not None for p in parts):
-                    r = np.concatenate(parts)
-            else:
-                rest = self._rest_units()
-                if rest is not None:
-                    r = np.tile(rest, self.N_patches)
-        return np.repeat(r[:, None], n_cols, axis=1)
+        network takes its own rest state.
+
+        Parameters
+        ----------
+        n_cols : int
+            Number of columns (ensemble members).
+        u0 : np.ndarray, optional
+            First input of the washout, ``(N_dim_in, n_cols)`` (or ``(N_dim_in,)``). For a parametric network,
+            its parameter rows drive the rest state with the input bias, so that every column rests at its own
+            parameters. Without it, the parameters are taken as zero (normalized)."""
+        r = np.zeros((self.N_r, n_cols))
+        if not self.wash_from_rest:
+            return r
+        params = None
+        if u0 is not None and self.input_parameters is not None:
+            n_par = self._n_param(self.input_parameters)
+            u0 = np.asarray(u0, dtype=float).reshape(-1, n_cols) if np.ndim(u0) < 2 else np.asarray(u0, float)
+            params = np.broadcast_to(u0[-n_par:], (n_par, n_cols))
+        nets = self.patches if getattr(self, 'patches', None) else None
+        parts = [net._rest_units(params) for net in nets] if nets else [self._rest_units(params)]
+        if any(p is None for p in parts):
+            return r
+        parts = [np.repeat(p[:, None], n_cols, axis=1) if p.ndim == 1 else p for p in parts]
+        return np.concatenate(parts) if nets else np.tile(parts[0], (self.N_patches, 1))
 
     def reservoir_to_physical(self, r, u=None):
         """Convert the reservoir state to the physical state via the output matrix.
@@ -1661,9 +1751,13 @@ class EchoStateNetwork:
         """
         U = np.asarray(U)
         n_cols = 1 if U.ndim == 2 else U.shape[-1]
-        r = self.rest_state(n_cols) if r0 is None else np.asarray(r0).reshape(self.N_r, n_cols)
         Y, R = np.empty((len(U), self.N_dim, n_cols)), np.empty((len(U), self.N_r, n_cols))
         with self._parameters_of_columns(input_parameters, n_cols):
+            if r0 is not None:
+                r = np.asarray(r0).reshape(self.N_r, n_cols)
+            else:
+                u0 = self.outputs_to_inputs(U[0].reshape(self.N_dim, n_cols)) if len(U) else None
+                r = self.rest_state(n_cols, u0)
             for k, u_in in enumerate(U):
                 Y[k], R[k] = self.step(self.outputs_to_inputs(u_in.reshape(self.N_dim, n_cols)), r)
                 r = R[k]
@@ -2750,7 +2844,7 @@ class EchoStateNetwork:
 
             # Washout phase to initialize reservoir state
             N_ens = U_wash_l.shape[-1] if U_wash_l.ndim == 3 else 1
-            r_out = self.rest_state(N_ens)
+            r_out = self.rest_state(N_ens, U_wash_l[0] if len(U_wash_l) else None)
             for u_in in U_wash_l:
                 _, r_out = self.step(u_in, r_out)
 
@@ -3589,7 +3683,7 @@ class EchoStateNetwork:
         def predict_Y(_input, _target):
 
             # Perform washout (open-loop without extra forecast step)
-            r_out = self.rest_state(N_ens)
+            r_out = self.rest_state(N_ens, _input[0] if len(_input) else None)
             u_out = np.zeros((self.N_dim, N_ens))
             # sized by the washout, not by the target: a short-term test whose window is
             # shorter than N_wash would otherwise overflow this buffer (IndexError)
