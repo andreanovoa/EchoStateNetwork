@@ -2917,7 +2917,8 @@ class EchoStateNetwork:
         call of `train`, at the line that calls the package) and the logger 'echostatenetwork' records the point.
         A non-singular left-hand side gives the result of `np.linalg.solve`, unchanged.
         """
-        A, B, mean_r, mean_y = self._centred(LHS, RHS)
+        shift = self._rest_shift()
+        A, B, mean_r, mean_y = self._centred(LHS, RHS, shift)
         A.ravel()[::A.shape[1] + 1] += tikh
         try:
             W = np.linalg.solve(A, B)
@@ -2926,13 +2927,15 @@ class EchoStateNetwork:
                   'vanishing tikh); the least-squares solution replaces the exact one.')
             logger.info('ridge regression: singular at tikh=%s, rho=%s, sigma_in=%s', tikh, self.rho, self.sigma_in)
             W = np.linalg.lstsq(A, B, rcond=None)[0]
-        return np.vstack([W, mean_y - (mean_r + self._rest_shift()) @ W])
+        return np.vstack([W, mean_y - (mean_r + shift) @ W])
 
     @staticmethod
-    def _centred(LHS, RHS):
+    def _centred(LHS, RHS, shift=None):
         """The ridge terms of the centred states and targets, ``R'^T R'`` and ``R'^T Y'``, and the means of the
         states and of the targets over the rows, from the sums `LHS` and `RHS` of `_compute_RR_terms`, whose last
-        regressor is the constant one."""
+        regressor is the constant one. `shift` ``(n_regressors,)`` is the state about which the sums are taken
+        (`_rest_shift`; zero by default): a state is constant when its variance is round-off of its raw second
+        moment, the sum of ``(r - shift + shift)^2``, so that a unit constant at its rest value is caught too."""
         n_rows = LHS[-1, -1]
         if n_rows <= 0:                                           # no rows: nothing to centre
             return LHS[:-1, :-1].copy(), RHS[:-1].copy(), np.zeros(LHS.shape[0] - 1), np.zeros(RHS.shape[1])
@@ -2941,7 +2944,10 @@ class EchoStateNetwork:
         B = RHS[:-1] - n_rows * np.outer(mean_r, mean_y)
         # a constant state (e.g. a saturated unit) has no centred part: the round-off of the subtraction is set to
         # zero, so that it takes no weight (with tikh > 0) or makes the system exactly singular (with tikh = 0)
-        constant = np.diag(A) <= 64 * np.finfo(float).eps * np.diag(LHS)[:-1]
+        raw = np.diag(LHS)[:-1]
+        if shift is not None:                                     # the second moment of the states before the shift
+            raw = raw + 2 * shift * LHS[:-1, -1] + n_rows * shift ** 2
+        constant = np.diag(A) <= 64 * np.finfo(float).eps * np.abs(raw)
         A[constant, :], A[:, constant], B[constant] = 0., 0., 0.
         return A, B, mean_r, mean_y
 

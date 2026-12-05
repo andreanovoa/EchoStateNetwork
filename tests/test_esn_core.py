@@ -596,6 +596,18 @@ def test_ridge_solve_falls_back_on_least_squares_only_when_singular():
     assert np.all(Wout[3] == 0)                            # the constant state takes no weight
 
 
+def test_a_unit_constant_at_its_rest_value_is_constant():
+    # the sums are taken about the rest state, so a unit constant at its rest value leaves round-off jitter of its
+    # raw value, ~eps * 0.9, which the test against the shifted second moment took as a varying state
+    rng = np.random.default_rng(0)
+    jitter = rng.choice([-1, 0, 1], size=200) * np.spacing(0.9)
+    X = np.column_stack([rng.normal(size=(200, 2)), (0.9 + jitter) - 0.9, np.ones(200)])
+    Y = rng.normal(size=(200, 2))
+    A, B = EchoStateNetwork._centred(X.T @ X, X.T @ Y, np.array([0., 0., 0.9]))[:2]
+    assert np.all(A[2] == 0) and np.all(B[2] == 0)
+    assert np.all(np.diag(A)[:2] > 0)
+
+
 def test_training_on_a_saturated_reservoir_completes():
     # without a search (None), and with a search over tikh (RVC_Noise, SSV): a saturated reservoir with tikh = 0 does
     # not stop train, and a singular ridge system, if one occurs, warns at most once per call of train
