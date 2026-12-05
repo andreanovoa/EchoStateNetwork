@@ -462,8 +462,9 @@ def test_the_split_of_a_network_pickled_before_this_version(given, seeds):
 
 
 def test_the_seed_warning_of_independent_patches_pickled_before_this_version():
-    # echostatenetwork 0.2.3 kept no record of the seed that the seeds of the patches were spawned from
-    esn = EchoStateNetwork(SITES.T, shared=False, **PATCHES)
+    # echostatenetwork 0.2.3 kept no record of the seed that the seeds of the patches were spawned from; its input
+    # matrix was sparse, which the networks of the patches state and the network unpickled before 0.7 takes
+    esn = EchoStateNetwork(SITES.T, shared=False, Win_type='sparse', **PATCHES)
     esn.train(SITES, plot_training=False)
     state = dict(vars(esn))
     for name in ('_patches_key', '_patch_options_seen', '_inferred_split'):
