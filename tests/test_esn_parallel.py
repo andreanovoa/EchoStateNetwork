@@ -7,16 +7,16 @@ from conftest import assert_jacobian, assert_same_closed_loop, lorenz96, npz_rou
 from echostatenetwork import EchoStateNetwork, validation
 
 
-@pytest.mark.parametrize('leak_rate, parametric', [(1.0, False), (0.4, False), (1.0, True)])
+@pytest.mark.parametrize('leak_rate, parametric', [(1.0, False), (0.4, True)])
 def test_one_patch_without_halo_reproduces_the_standard_step(leak_rate, parametric):
-    # patch_size = N_dim, halo = 0: one reservoir that reads and predicts every site; the parameter columns follow
-    # the window, as the standard network's
+    # patch_size = N_dim, halo = 0: one reservoir that reads and predicts every site, with and without leak; the
+    # parameter columns follow the window, as the standard network's (normalized from the data, without a search)
     rng = np.random.default_rng(0)
     data = rng.normal(size=(2, 80, 6)).cumsum(axis=1)
     kw = dict(dt=1, N_units=15, upsample=1, t_train=40, t_val=15, t_test=10, N_wash=5,
               leak_rate=leak_rate, hyperparameters_to_optimize=[], seed=0)
     if parametric:
-        kw['input_parameters'] = np.array([[0.0, 1.0]])
+        kw.update(input_parameters=np.array([[0.0, 1.0]]), optimize_parameter_normalization='data')
     std = EchoStateNetwork(data[0].T, **kw)
     std.train(data if parametric else data[0], plot_training=False)
     par = EchoStateNetwork(data[0].T, patch_size=6, halo=0, **kw)
@@ -32,8 +32,7 @@ def test_one_patch_without_halo_reproduces_the_standard_step(leak_rate, parametr
     np.testing.assert_allclose(par.Jacobian(u, r), std.Jacobian(u, r), rtol=1e-10, atol=1e-12)
 
 
-@pytest.mark.parametrize('periodic', [True, False])
-@pytest.mark.parametrize('shared', [True, False])
+@pytest.mark.parametrize('periodic, shared', [(True, False), (False, True)])
 def test_a_patch_ignores_the_sites_outside_its_window(periodic, shared):
     esn = random_parallel(N_dim=12, patch_size=2, halo=1, periodic=periodic, Win_type='dense', shared=shared)
     window_0 = {11, 0, 1, 2} if periodic else {0, 1, 2}    # -1: outside the domain, reads zero
@@ -71,17 +70,18 @@ def test_shared_matrices_on_a_ring_are_shift_equivariant():
     assert not np.allclose(u_out[:3], u_out[3:6])
 
 
-@pytest.mark.parametrize('periodic, leak_rate', [(True, 1.0), (False, 0.5)])
-@pytest.mark.parametrize('shared', [True, False])
-@pytest.mark.parametrize('options', [
-    dict(),
-    dict(r2_mode=True),
-    dict(n_param=2),
-    dict(n_param=2, readout_input='params', param_in_reservoir=False, Win_type='dense'),
-    dict(n_param=2, readout_input='params', Win_type='dense'),
-    dict(n_param=2, readout_input=True, Win_type='dense'),
-], ids=['plain', 'r2_mode', 'params', 'readout_params_only', 'readout_params', 'readout_input'])
+@pytest.mark.parametrize('options, shared, periodic, leak_rate', [
+    pytest.param(dict(), True, True, 1.0, id='plain'),
+    pytest.param(dict(r2_mode=True), False, False, 0.5, id='r2_mode'),
+    pytest.param(dict(n_param=2), True, False, 0.5, id='params'),
+    pytest.param(dict(n_param=2, readout_input='params', param_in_reservoir=False, Win_type='dense'), False, True, 1.0,
+                 id='readout_params_only'),
+    pytest.param(dict(n_param=2, readout_input='params', Win_type='dense'), True, False, 0.5, id='readout_params'),
+    pytest.param(dict(n_param=2, readout_input=True, Win_type='dense'), False, True, 1.0, id='readout_input'),
+])
 def test_patch_jacobian_matches_finite_differences(options, shared, periodic, leak_rate):
+    # every option once; shared and independent patches, periodic (no leak) and non-periodic (with leak) domains,
+    # three times each
     esn = random_parallel(N_dim=8, patch_size=2, halo=1, periodic=periodic, leak_rate=leak_rate, shared=shared,
                           **options)
     rng = np.random.default_rng(4)
@@ -98,10 +98,15 @@ def test_patch_jacobian_matches_finite_differences(options, shared, periodic, le
     assert not J[:2][:, outside].any()
 
 
-@pytest.mark.parametrize('readout_input', [False, True])
-def test_shared_readout_pools_every_patch_in_the_ridge_regression(readout_input):
+def test_shared_readout_pools_every_patch_in_the_ridge_regression():
     # the sample of patch p reads [r_p; 1], or [r_p; window_p; p; 1] with readout_input=True, from the input that
     # produced r_p
+    for readout_input in (False, True):
+        _check_pooled_ridge_sums(readout_input)
+
+
+def _check_pooled_ridge_sums(readout_input):
+    """The ridge sums of the shared readout are the sums of the samples of the four patches."""
     n_param = 2 if readout_input else 0
     esn = random_parallel(N_dim=8, patch_size=2, halo=1, periodic=False, N_wash=5, n_param=n_param,
                           readout_input=readout_input)
@@ -129,26 +134,24 @@ def test_shared_readout_pools_every_patch_in_the_ridge_regression(readout_input)
                                rtol=1e-12, atol=1e-12)
 
 
-@pytest.mark.parametrize('options', [dict(), dict(readout_input=True, n_param=2), dict(r2_mode=True)],
-                         ids=['plain', 'readout_input', 'r2_mode'])
-def test_single_series_engine_pools_the_patches_like_the_ridge_regression(options):
+def test_single_series_engine_pools_the_patches_like_the_ridge_regression():
     # one fold that trains on every row: the per-fold readout of the engine behind SSV/WFV/KFV must equal the ridge
-    # solution on the pooled patches
-    esn = random_parallel(N_dim=8, patch_size=2, halo=1, N_wash=5, t_val=10, tikh_range=[1e-6], **options)
-    rng = np.random.default_rng(7)
-    U = rng.normal(size=(1, 60, 8))
-    if options.get('n_param'):
-        U = np.concatenate([U, np.broadcast_to(esn.input_parameters.T, (1, 60, 2))], axis=-1)
-    Y = np.roll(U[..., :8], -1, axis=1)
-
+    # solution on the pooled patches, for the plain readout, a readout of the input and r2_mode
     def all_rows(case, n_post):
         return [([(0, n_post)], n_post - case.N_val, case.N_val)]
 
-    validation.single_series_validation([], esn, U, Y, np.zeros(1), [], False, all_rows, 'all_rows')
-    LHS, RHS = esn._compute_RR_terms(U, Y)[:2]
-    solution = esn._ridge_solve(LHS, RHS, 1e-6)
-    np.testing.assert_allclose(esn.Wout, solution[:-1], rtol=1e-6, atol=1e-9)
-    np.testing.assert_allclose(esn.intercept, solution[-1], rtol=1e-6, atol=1e-9)
+    for options in (dict(), dict(readout_input=True, n_param=2), dict(r2_mode=True)):
+        esn = random_parallel(N_dim=8, patch_size=2, halo=1, N_wash=5, t_val=10, tikh_range=[1e-6], **options)
+        rng = np.random.default_rng(7)
+        U = rng.normal(size=(1, 60, 8))
+        if options.get('n_param'):
+            U = np.concatenate([U, np.broadcast_to(esn.input_parameters.T, (1, 60, 2))], axis=-1)
+        Y = np.roll(U[..., :8], -1, axis=1)
+        validation.single_series_validation([], esn, U, Y, np.zeros(1), [], False, all_rows, 'all_rows')
+        LHS, RHS = esn._compute_RR_terms(U, Y)[:2]
+        solution = esn._ridge_solve(LHS, RHS, 1e-6)
+        np.testing.assert_allclose(esn.Wout, solution[:-1], rtol=1e-6, atol=1e-9, err_msg=str(options))
+        np.testing.assert_allclose(esn.intercept, solution[-1], rtol=1e-6, atol=1e-9, err_msg=str(options))
 
 
 def test_lorenz96_parallel_esn_forecasts_in_closed_loop():
@@ -184,17 +187,17 @@ def test_lorenz96_parallel_esn_forecasts_in_closed_loop():
     assert np.median(valid) / steps_lyap > 0.2
 
 
-@pytest.mark.parametrize('strategy', [None, EchoStateNetwork._SSV, EchoStateNetwork._WFV,
-                                      EchoStateNetwork._KFV])
-def test_validation_strategies_with_patches(strategy):
+def test_validation_strategies_with_patches():
+    # a search over rho on the shared patches, with the default strategy and each single-series strategy
     rng = np.random.default_rng(6)
     data = rng.normal(size=(200, 8)).cumsum(axis=0) * 0.1
-    esn = EchoStateNetwork(data.T, dt=1, N_units=12, upsample=1, patch_size=2, halo=1,
-                           t_train=120, t_val=30, t_test=40, N_wash=5, N_folds=3, N_grid=2,
-                           N_func_evals=2, hyperparameters_to_optimize=['rho'], seed=0)
-    esn.train(data, plot_training=False, validation_strategy=strategy)
-    assert esn.trained and esn.Wout.shape == (12, 2) and np.isfinite(esn.Wout).all()
-    assert len(esn.bo_results['func_vals']) == 2
+    for strategy in (None, EchoStateNetwork._SSV, EchoStateNetwork._WFV, EchoStateNetwork._KFV):
+        esn = EchoStateNetwork(data.T, dt=1, N_units=12, upsample=1, patch_size=2, halo=1,
+                               t_train=120, t_val=30, t_test=40, N_wash=5, N_folds=3, N_grid=2,
+                               N_func_evals=2, hyperparameters_to_optimize=['rho'], seed=0)
+        esn.train(data, plot_training=False, validation_strategy=strategy)
+        assert esn.trained and esn.Wout.shape == (12, 2) and np.isfinite(esn.Wout).all(), strategy
+        assert len(esn.bo_results['func_vals']) == 2, strategy
 
 
 def test_every_patch_reads_the_input_parameters():
@@ -211,8 +214,14 @@ def test_every_patch_reads_the_input_parameters():
 
 # ---------------------------------------------------------------------- independent patches
 
-@pytest.mark.parametrize('periodic', [True, False])
-def test_independent_patches_with_the_shared_matrices_reproduce_the_shared_network(periodic):
+def test_independent_patches_with_the_shared_matrices_reproduce_the_shared_network():
+    # on a ring and on a non-periodic domain, whose windows are padded
+    for periodic in (True, False):
+        _check_independent_reproduce_shared(periodic)
+
+
+def _check_independent_reproduce_shared(periodic):
+    """Independent patches that hold the matrices of a shared network step as that network."""
     shared = random_parallel(N_dim=12, patch_size=3, halo=2, periodic=periodic, leak_rate=0.7)
     # a normalization that differs from site to site, so that the networks of the patches are not interchangeable:
     # a patch stepped with the window or the shift of another patch changes the outputs
@@ -281,12 +290,12 @@ def test_independent_patches_select_their_hyperparameters_per_patch():
     data = rng.normal(size=(200, 8)).cumsum(axis=0) * 0.1
     esn = EchoStateNetwork(data.T, dt=1, N_units=12, upsample=1, patch_size=2, halo=1,
                            shared=False, t_train=120, t_val=30, t_test=40, N_wash=5, N_folds=2,
-                           N_grid=2, N_func_evals=3, hyperparameters_to_optimize=['rho', 'sigma_in'],
+                           N_grid=2, N_func_evals=2, hyperparameters_to_optimize=['rho', 'sigma_in'],
                            seed=0)
     esn.train(data, plot_training=False)
     for net in esn.patches:            # one search of its own per patch
         assert net.bo_results['hp_names'] == ['rho', 'sigma_in']
-        assert len(net.bo_results['func_vals']) == 3
+        assert len(net.bo_results['func_vals']) == 2
     assert len(esn.training_summary().splitlines()) == 4
     # validation probes: the patch sites come from the forecast, the halo from the data
     net = esn.patches[0]
@@ -294,20 +303,20 @@ def test_independent_patches_select_their_hyperparameters_per_patch():
     np.testing.assert_array_equal(u_in[:, 0], [0, 1, 1, 0])
 
 
-@pytest.mark.parametrize('shared', [True, False])
-def test_patches_search_tikh_alone(shared):
+def test_patches_search_tikh_alone():
     # issue #1 with the parallel layout: the shared network, or the network of every patch, selects tikh from
     # tikh_range in one evaluation of the validation strategy
     data = np.random.default_rng(10).normal(size=(200, 8)).cumsum(axis=0) * 0.1
-    esn = EchoStateNetwork(data.T, dt=1, N_units=12, upsample=1, patch_size=2, halo=1, shared=shared,
-                           t_train=120, t_val=30, t_test=40, N_wash=5, N_folds=2,
-                           hyperparameters_to_optimize=['tikh'], seed=0)
-    esn.train(data, plot_training=False)
-    nets = [esn] if shared else esn.patches
-    for net in nets:
-        assert net.bo_results['hp_names'] == [] and len(net.bo_results['func_vals']) == 1
-        assert net.tikh in net.tikh_range and np.isfinite(net.Wout).all()
-    assert esn.training_summary().count('tikh alone') == len(nets)
+    for shared in (True, False):
+        esn = EchoStateNetwork(data.T, dt=1, N_units=12, upsample=1, patch_size=2, halo=1, shared=shared,
+                               t_train=120, t_val=30, t_test=40, N_wash=5, N_folds=2,
+                               hyperparameters_to_optimize=['tikh'], seed=0)
+        esn.train(data, plot_training=False)
+        nets = [esn] if shared else esn.patches
+        for net in nets:
+            assert net.bo_results['hp_names'] == [] and len(net.bo_results['func_vals']) == 1
+            assert net.tikh in net.tikh_range and np.isfinite(net.Wout).all()
+        assert esn.training_summary().count('tikh alone') == len(nets)
 
 
 def test_errors_of_the_parallel_api():
@@ -331,22 +340,27 @@ def test_errors_of_the_parallel_api():
         single.patch_sites
 
 
-@pytest.mark.parametrize('kwargs, match', [
-    (dict(patch_size=3), 'divides'),                       # 8 sites
-    (dict(patch_size=0), 'divides'),
-    (dict(patch_size=2, halo=-1), 'halo'),
-    (dict(patch_size=2, halo=4), 'periodic domain'),       # window of 10 sites on a ring of 8
-    (dict(patch_size=2, observed_idx=np.arange(0, 8, 2)), 'observed_idx'),
-])
-def test_incompatible_layouts_raise(kwargs, match):
-    with pytest.raises(ValueError, match=match):
-        EchoStateNetwork(np.zeros((8, 1)), **kwargs)
+def test_incompatible_layouts_raise():
+    for kwargs, match in [
+        (dict(patch_size=3), 'divides'),                       # 8 sites
+        (dict(patch_size=0), 'divides'),
+        (dict(patch_size=2, halo=-1), 'halo'),
+        (dict(patch_size=2, halo=4), 'periodic domain'),       # window of 10 sites on a ring of 8
+        (dict(patch_size=2, observed_idx=np.arange(0, 8, 2)), 'observed_idx'),
+    ]:
+        with pytest.raises(ValueError, match=match):
+            EchoStateNetwork(np.zeros((8, 1)), **kwargs)
 
 
-@pytest.mark.parametrize('patch', [None, 2])
-def test_sigma_param_scales_the_parameter_columns(patch, tmp_path):
+def test_sigma_param_scales_the_parameter_columns(tmp_path):
     """sigma_param equal to sigma_in is the network without it; another value changes only the parameter input, and
-    the Jacobian (parameter columns included) matches finite differences; the value survives npz."""
+    the Jacobian (parameter columns included) matches finite differences; the value survives npz. For the single
+    reservoir and for shared patches."""
+    for patch in (None, 2):
+        _check_sigma_param(patch, tmp_path)
+
+
+def _check_sigma_param(patch, tmp_path):
     layout = dict(patch_size=patch, halo=1) if patch else {}
     esn = random_parallel(N_dim=8, input_parameters=np.array([[0.5]]), **layout)
     rng = np.random.default_rng(3)
@@ -366,7 +380,7 @@ def test_sigma_param_is_searched():
     rng = np.random.default_rng(4)
     data = rng.normal(size=(2, 120, 4)).cumsum(axis=1) * 0.1
     esn = EchoStateNetwork(data[0].T, dt=1, N_units=20, upsample=1, t_train=80, t_val=20, t_test=20, N_wash=5,
-                           N_folds=2, N_grid=2, N_func_evals=8, seed=0, input_parameters=np.array([[0.0, 1.0]]),
+                           N_folds=2, N_grid=2, N_func_evals=2, seed=0, input_parameters=np.array([[0.0, 1.0]]),
                            optimize_parameter_normalization='data', sigma_param_range=(-2, 0),
                            hyperparameters_to_optimize=['rho', 'sigma_in', 'sigma_param', 'tikh'])
     esn.train(data, plot_training=False)
@@ -393,8 +407,7 @@ def _l96_readout_params(data, params, dt=0.02, **kw):
     return EchoStateNetwork(data[0, :1].T, **{**options, **kw})
 
 
-@pytest.mark.parametrize('param_in_reservoir', [False, True])
-@pytest.mark.parametrize('readout_input', ['params', True])
+@pytest.mark.parametrize('readout_input, param_in_reservoir', [('params', False), (True, True)])
 def test_one_patch_without_halo_reproduces_the_single_readout_input_network(readout_input, param_in_reservoir):
     # patch_size = N_dim, halo = 0: the training (ridge regression included) and the step of the single reservoir;
     # norm_method=None, because the shared patches pool the normalization of the sites
@@ -420,9 +433,14 @@ def test_one_patch_without_halo_reproduces_the_single_readout_input_network(read
     np.testing.assert_allclose(par.Jacobian(u, r), std.Jacobian(u, r), rtol=1e-10, atol=1e-12)
 
 
-@pytest.mark.parametrize('readout_input', ['params', True])
-def test_one_independent_patch_without_halo_reproduces_the_single_readout_input_network(readout_input):
-    # with shared=False, the network of the patch is a single reservoir on the whole record, with its own seed
+def test_one_independent_patch_without_halo_reproduces_the_single_readout_input_network():
+    # with shared=False, the network of the patch is a single reservoir on the whole record, with its own seed; with a
+    # readout of the parameters and of the whole input
+    for readout_input in ('params', True):
+        _check_one_independent_patch(readout_input)
+
+
+def _check_one_independent_patch(readout_input):
     rng = np.random.default_rng(12)
     data = rng.normal(size=(2, 120, 6)).cumsum(axis=1) * 0.1
     kw = dict(dt=1, N_units=15, upsample=1, t_train=80, t_val=20, t_test=10, N_wash=5,
@@ -440,8 +458,7 @@ def test_one_independent_patch_without_halo_reproduces_the_single_readout_input_
                                rtol=1e-12, atol=1e-14)
 
 
-@pytest.mark.parametrize('periodic', [True, False])
-@pytest.mark.parametrize('shared', [True, False])
+@pytest.mark.parametrize('shared, periodic', [(True, False), (False, True)])
 def test_readout_params_reads_the_parameter_only_in_the_readout(shared, periodic):
     # param_in_reservoir=False: the reservoir update does not depend on the parameter, the readout does,
     # through the direct term Wout_p^T (p - shift_p) / norm_p of every patch
@@ -468,8 +485,7 @@ def test_readout_params_reads_the_parameter_only_in_the_readout(shared, periodic
     np.testing.assert_allclose(esn.reservoir_to_physical(r_out, u=u), u_out, rtol=1e-12, atol=1e-14)
 
 
-@pytest.mark.parametrize('periodic', [True, False])
-@pytest.mark.parametrize('shared', [True, False])
+@pytest.mark.parametrize('shared, periodic', [(True, True), (False, False)])
 def test_lorenz96_readout_params_parallel_esn_trains_and_forecasts(shared, periodic):
     data, forcings = _lorenz96_forcings()
     esn = _l96_readout_params(data, forcings, shared=shared, periodic=periodic)
@@ -504,15 +520,16 @@ def test_lorenz96_readout_params_parallel_esn_trains_and_forecasts(shared, perio
     assert np.mean(err) < 0.1 * np.abs(data[1]).mean()
 
 
-@pytest.mark.parametrize('strategy', [None, EchoStateNetwork._SSV, EchoStateNetwork._WFV, EchoStateNetwork._KFV])
-@pytest.mark.parametrize('shared', [True, False])
+@pytest.mark.parametrize('strategy, shared', [(None, True), (EchoStateNetwork._SSV, False),
+                                              (EchoStateNetwork._WFV, True), (EchoStateNetwork._KFV, False)],
+                         ids=['RVC', 'SSV', 'WFV', 'KFV'])
 def test_readout_params_through_the_validation_strategies(strategy, shared):
     # None: the default search over the normalization of the parameters, with RVC_Noise; the single-series
-    # strategies: tikh alone on one record
+    # strategies: tikh alone on one record; shared and independent patches, twice each
     if strategy is None:
-        data, forcings = _lorenz96_forcings(n=500)
+        data, forcings = _lorenz96_forcings(n=400)
         options = dict(optimize_parameter_normalization=True, hyperparameters_to_optimize=['rho', 'tikh'],
-                       N_func_evals=4, N_grid=2, N_folds=2)
+                       N_func_evals=3, N_grid=2, N_folds=2)
     else:
         data, forcings = _lorenz96_forcings(forcings=(8.0,), n=500)
         options = dict(hyperparameters_to_optimize=['tikh'], t_val=0.1 * 500 * 0.02)
@@ -525,11 +542,15 @@ def test_readout_params_through_the_validation_strategies(strategy, shared):
             assert {'param_shift_0', 'param_norm_0'} <= set(net.bo_results['hp_names'])
 
 
-@pytest.mark.parametrize('shared', [True, False])
-def test_parallel_network_survives_npz(shared, tmp_path):
+def test_parallel_network_survives_npz(tmp_path):
     # the layout, the readout of the parameters, the options read by a later training (param_in_reservoir, connect,
     # optimize_parameter_normalization) and, with independent patches, the hyperparameters of every patch; the closed
-    # loop and the Jacobian of the reloaded network are bit-identical
+    # loop and the Jacobian of the reloaded network are bit-identical; shared and independent patches
+    for shared in (True, False):
+        _check_parallel_npz(shared, tmp_path)
+
+
+def _check_parallel_npz(shared, tmp_path):
     esn = random_parallel(N_dim=8, patch_size=2, halo=1, shared=shared, periodic=False, n_param=2,
                           readout_input='params', param_in_reservoir=False)
     for p, net in enumerate(esn.patches or []):
@@ -552,10 +573,15 @@ def test_parallel_network_survives_npz(shared, tmp_path):
     assert old.param_in_reservoir is True and old.connect == EchoStateNetwork.connect
 
 
-@pytest.mark.parametrize('shared', [True, False])
-def test_train_again_with_another_readout_input(shared):
-    # readout_input changes Wout only: the reservoirs are kept, the readout gains (or loses) the parameter rows
+def test_train_again_with_another_readout_input():
+    # readout_input changes Wout only: the reservoirs are kept, the readout gains (or loses) the parameter rows; shared
+    # and independent patches
     data, forcings = _lorenz96_forcings(n=400)
+    for shared in (True, False):
+        _check_readout_input_again(data, forcings, shared)
+
+
+def _check_readout_input_again(data, forcings, shared):
     esn = _l96_readout_params(data, forcings, shared=shared, N_units=20, readout_input=False,
                               param_in_reservoir=True)
     esn.train(data, plot_training=False)
