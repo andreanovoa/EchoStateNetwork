@@ -1644,7 +1644,7 @@ class EchoStateNetwork:
         U : np.ndarray
             Data, shape ``(n, N_dim)`` for one network or ``(n, N_dim, N_ens)`` for an ensemble.
         r0 : np.ndarray, optional
-            Initial reservoir state, ``(N_r, N_ens)``; zeros by default.
+            Initial reservoir state, ``(N_r, N_ens)``; `rest_state()` by default.
         input_parameters : float or np.ndarray, optional
             Parameters of a parametric network during the drive, as in `closed_loop_step`.
 
