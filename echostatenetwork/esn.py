@@ -1335,26 +1335,29 @@ class EchoStateNetwork:
         if self.patch_size is not None:   # the patches become columns of the shared reservoir
             r = self._to_columns(r.reshape(self.N_patches, self.N_units, -1))
 
-        # Augment input with bias
+        # Augment input with bias. The rows outside sigma_in, the parameter rows with sigma_param and the bias row
+        # with scale_bias_in=False, enter through products of their own, so that sigma_in = 0 is not divided by
         bias_in = self.bias_in * np.ones((1, u_norm.shape[-1]))
         u_aug = np.concatenate((u_norm, bias_in))
+        apart = 0.
         if self.sigma_param is not None and self.input_parameters is not None:
-            # the parameter rows scaled by sigma_param instead of sigma_in (the product below applies sigma_in)
             n_par = self._n_param(self.input_parameters)
             first = self._n_in - n_par
-            ratio = np.asarray(self.sigma_param, dtype=float) / np.asarray(self.sigma_in, dtype=float)
-            if ratio.ndim and self.patch_size is not None:       # per-member values: the patches are columns
-                ratio = np.tile(ratio, self.N_patches)
-            u_aug[first:first + n_par] = u_aug[first:first + n_par] * ratio
+            sigma_param = np.asarray(self.sigma_param, dtype=float)
+            if sigma_param.ndim and self.patch_size is not None:    # per-member values: the patches are columns
+                sigma_param = np.tile(sigma_param, self.N_patches)
+            rows = np.zeros_like(u_aug)
+            rows[first:first + n_par] = u_aug[first:first + n_par]
+            u_aug[first:first + n_par] = 0.
+            apart = sigma_param * self.Win.dot(rows)
         if not self.scale_bias_in:
-            # the bias row unscaled: divide out the sigma_in that the product below applies
-            inv = 1.0 / np.asarray(self.sigma_in, dtype=float)
-            if inv.ndim and self.patch_size is not None:         # per-member values: the patches are columns
-                inv = np.tile(inv, self.N_patches)
-            u_aug[-1:] = u_aug[-1:] * inv
+            rows = np.zeros_like(u_aug)
+            rows[-1:] = u_aug[-1:]
+            u_aug[-1:] = 0.
+            apart = apart + self.Win.dot(rows)
 
         # Forecast the reservoir state (leaky-integrator; leak_rate=1 -> plain tanh)
-        x_tanh = np.tanh(self.sigma_in * self.Win.dot(u_aug) + self.rho * self.W.dot(r))
+        x_tanh = np.tanh(self.sigma_in * self.Win.dot(u_aug) + apart + self.rho * self.W.dot(r))
         r_out = x_tanh if self.leak_rate == 1.0 else \
             (1.0 - self.leak_rate) * r + self.leak_rate * x_tanh
 
