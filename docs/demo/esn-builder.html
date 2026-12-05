@@ -129,7 +129,7 @@
           <input type="radio" name="read" id="read-p" value="p"><label for="read-p">[r; p]</label>
         </div>
       </div>
-      <div class="row"><span>Input normalization, <code>norm_method</code></span> <select id="norm">
+      <div class="row"><span>Input normalization, <code>norm_method</code></span> <select id="norm" style="min-width: 128px">
           <option value="range" selected>range</option><option value="range_common">range_common</option>
           <option value="std">std</option><option value="max">max</option><option value="mean">mean</option>
           <option value="None">None</option></select></div>
@@ -618,10 +618,12 @@ const fmt = (v) => {
 // the shift s and the scale d of the input normalization (norm_method, centre_input), as _set_norm computes them
 function normText(s) {
   if (s.norm === "None") return "with <code>norm_method=None</code>, <b>s</b> = <b>0</b> and <b>d</b> = <b>1</b>: the input is not normalized, and b<sub>in</sub> and σ<sub>in</sub> act on the scale of the raw data";
-  const scale = { range: "the range (maximum minus minimum) of each input", range_common: "the largest range of the inputs, one number for every input, so the inputs keep their relative sizes",
-    std: "the standard deviation of each input", max: "the maximum of each input minus its mean", mean: "the mean absolute deviation of each input from its mean" }[s.norm];
+  const scale = { range: "the range (maximum minus minimum) of each input over the training record",
+    range_common: "the largest range of the inputs over the training record, one number for every input, so the inputs keep their relative sizes",
+    std: "the standard deviation of each input over the training record", max: "the maximum of each input over the training record minus its mean",
+    mean: "the mean absolute deviation of each input from its mean over the training record" }[s.norm];
   return (s.centre ? "<b>s</b> is the mean of each input over the training record" : "<b>s</b> = <b>0</b> (<code>centre_input=False</code>: the input is scaled, not shifted)")
-    + `; <b>d</b> is ${scale} over the training record, applied element by element`;
+    + `; <b>d</b> is ${scale}` + (s.norm === "range_common" ? "" : ", applied element by element");
 }
 
 function equations(s) {
