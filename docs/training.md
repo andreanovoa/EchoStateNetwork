@@ -18,9 +18,7 @@ $$
 $$
 
 where $\tilde{\mathbf{u}} = (\mathbf{u} - \texttt{shift}) / \texttt{norm}$ is
-the shift-and-scale normalized input (set from the training data range by
-default; `centre_input=False` keeps the scale and sets the shift to zero, so
-that the input is scaled by its range only), $b_\mathrm{in}$ is the input bias, which enters through the bias
+the normalized input (see [Normalization](#normalization)), $b_\mathrm{in}$ is the input bias, which enters through the bias
 column, $\mathbf{w}_b$, of `Win` and breaks the symmetry of the tanh,
 $\mathbf{w}_0$ is the intercept of the readout (`intercept`), and
 $\alpha$ = `leak_rate` (the default $\alpha = 1$ is the plain tanh update; see
@@ -56,6 +54,29 @@ $\mathbf{Y}' = \mathbf{Y} - \bar{\mathbf{y}}$ hold the states and the targets
 of the training steps after the washout, minus their means, and $\beta$ =
 `tikh`. A penalized intercept would pull the mean of the forecast towards
 zero, with a strength that changes with $\sigma_\mathrm{in}$.
+
+### Normalization
+
+`train` sets the shift and the scale of the input from the training record.
+The shift is the mean of each input; `centre_input=False` sets it to zero, so
+that the input is scaled but not shifted, as Eq. (4.1) of Nóvoa et al. (2024,
+JFM). The scale follows `norm_method`:
+
+| `norm_method` | Scale of each input |
+|---|---|
+| `'range'` (default) | its range, maximum minus minimum |
+| `'range_common'` | the largest range of the inputs, one number for every input |
+| `'std'` | its standard deviation |
+| `'max'` | its maximum minus its mean |
+| `'mean'` | its mean absolute deviation from the mean |
+| `None` | 1, with a zero shift: no normalization |
+
+With `'range'`, every input spans an interval of length one, so the inputs
+weigh the same in $\mathbf{W}_\mathrm{in}$ whatever their amplitude. With
+`'range_common'`, the inputs keep their relative sizes, e.g. the energy
+ordering of POD coefficients, and the largest one spans an interval of length
+one. With `None`, $b_\mathrm{in}$ and $\sigma_\mathrm{in}$ act on the scale of
+the raw data.
 
 For a *parametric* ESN, `input_parameters` appends parameter columns to the
 input, densely connected through $\mathbf{W}_\mathrm{in}$ — one reservoir
@@ -134,7 +155,11 @@ and runs four steps:
     markers are the evaluated points (initial grid + gp-hedge acquisitions),
     the star the selected optimum. `plot_training=True` produces this figure.*
 4. **Solve** the ridge regression for $\mathbf{W}_\mathrm{out}$ on the full
-   train + validation data with the selected `tikh`.
+   train + validation data with the selected `tikh`. The sums
+   $\mathbf{R}'^\top\mathbf{R}'$ and $\mathbf{R}'^\top\mathbf{Y}'$ accumulate
+   over batches of `readout_batch` steps (default 5000), so a long record holds
+   one batch of reservoir states at a time; the readout does not depend on
+   the batch size.
 
 The keywords of `train` set attributes of the network before these steps, e.g.
 `esn.train(y, rho_range=(0.5, 1.0))`. A keyword that is not an option, e.g. a
@@ -199,6 +224,14 @@ and computes again
   networks that share one reservoir draw the same new one. When only one
   matrix fits the options, e.g. after `esn.N_units = 20; esn.W = W20`, `train`
   keeps that matrix and draws the other one alone.
+- **Networks pickled before 0.7.** A network saved by echostatenetwork 0.6
+  or earlier loads with the conventions of its version, so that it forecasts
+  as before: the last row of its `Wout` becomes the `intercept`, its input
+  bias stays inside the input scaling (`scale_bias_in=True`) with
+  $b_\mathrm{in} = 0.1$ unless it stored another value, and its washouts
+  start from $\mathbf{r}_0 = \mathbf{0}$ (`wash_from_rest=False`). Training it
+  again with `force=True` keeps these options; set them explicitly to adopt the
+  defaults of 0.7.
 - **The split of a network pickled by echostatenetwork 0.2.3**, which has no
   record of what it inferred. On one series, `train` takes `t_train` and
   `t_val` as inferred when they are the split that it infers (the training and
