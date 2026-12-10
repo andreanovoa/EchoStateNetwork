@@ -2,7 +2,7 @@
 
 [![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.23266679-blue.svg)](https://doi.org/10.5281/zenodo.23266679)
 [![PyPI](https://img.shields.io/pypi/v/echostatenetwork)](https://pypi.org/project/echostatenetwork/)
-[![Docs](https://img.shields.io/badge/docs-latest-blue)](https://novoa-lab.imperial.ac.uk/docs/echostatenetwork/)
+[![Docs](https://img.shields.io/badge/docs-latest-blue)](https://andreanovoa.github.io/EchoStateNetwork/)
 
 Echo state networks / reservoir computing in pure numpy. One class,
 `EchoStateNetwork`: ridge-regression training with chaotic recycle validation
@@ -12,14 +12,14 @@ for data assimilation. For spatially extended systems, the parallel layout
 (`patch_size`, `halo`, `periodic`) runs one reservoir per patch of neighbouring
 sites (Pathak et al. 2018), with shared matrices and a position for every
 reservoir row, which covariance localization requires; see the
-[parallel ESN page](https://novoa-lab.imperial.ac.uk/docs/echostatenetwork/parallel/).
+[parallel ESN page](https://andreanovoa.github.io/EchoStateNetwork/parallel/).
 
 This is the single shared reservoir core behind
-[`qlroms`](https://novoa-lab.imperial.ac.uk/docs/qlroms/) (quantized-local ESN families) and
+[`qlroms`](https://andreanovoa.github.io/qlroms-docs/) (quantized-local ESN families) and
 [`romda`](https://github.com/andreanovoa/romda) (real-time ESN forecasting and
 bias-aware data assimilation).
 
-Documentation: <https://novoa-lab.imperial.ac.uk/docs/echostatenetwork/>
+Documentation: <https://andreanovoa.github.io/EchoStateNetwork/>
 
 ## Tutorials
 
