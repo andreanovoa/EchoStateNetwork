@@ -211,11 +211,11 @@ def _check_matrix_for_new_N_units(matrix):
 def test_the_jacobian_follows_a_network_trained_again_with_its_reservoir():
     esn = trained(**GIVEN)
     u, r = DATA[0][:, None], np.zeros((15, 1))
-    esn.Jacobian(u, r)                                                  # caches dr_di
+    esn.Jacobian_u(u, r)                                                  # caches dr_di
     esn.train(DATA[:300] * 3, plot_training=False, sigma_in=0.5, force=True)    # Win kept, sigma_in and norm new
-    cached = esn.Jacobian(u, r)
+    cached = esn.Jacobian_u(u, r)
     esn._invalidate_jacobian_cache()
-    np.testing.assert_array_equal(cached, esn.Jacobian(u, r))
+    np.testing.assert_array_equal(cached, esn.Jacobian_u(u, r))
 
 
 # ------------------------------------------------------------------------------------ the split and the time step

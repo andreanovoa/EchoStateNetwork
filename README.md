@@ -100,7 +100,14 @@ This repository is based on
 [alberacca/Echo-State-Networks](https://github.com/alberacca/Echo-State-Networks),
 the reference implementation of the recycle-validation echo state network by Racca &
 Magri (2021). The parallel layout follows Pathak et al. (2018) and Vlachas et al. (2020).
+`Jacobian_r`, the Jacobian of the reservoir state, follows the implementation by Defne Ozan in
+[MagriLab/Adjoint-ESN](https://github.com/MagriLab/Adjoint-ESN), also in
+[MagriLab/EchoStateNetwork](https://github.com/MagriLab/EchoStateNetwork), and the formulation of
+Margazoglou & Magri (2023).
 
+- Margazoglou, G., & Magri, L. (2023). Stability analysis of chaotic systems from data.
+  *Nonlinear Dynamics*, 111, 8799-8819.
+  [doi:10.1007/s11071-023-08285-1](https://doi.org/10.1007/s11071-023-08285-1)
 - Pathak, J., Hunt, B., Girvan, M., Lu, Z., & Ott, E. (2018). Model-free prediction of
   large spatiotemporally chaotic systems from data: a reservoir computing approach.
   *Physical Review Letters*, 120, 024102.

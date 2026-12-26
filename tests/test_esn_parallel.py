@@ -29,7 +29,7 @@ def test_one_patch_without_halo_reproduces_the_standard_step(leak_rate, parametr
     for out_par, out_std in zip(par.step(u, r), std.step(u, r)):
         np.testing.assert_allclose(out_par, out_std, rtol=1e-12, atol=1e-14)
     np.testing.assert_allclose(par.reservoir_to_physical(r), std.reservoir_to_physical(r), rtol=1e-12, atol=1e-14)
-    np.testing.assert_allclose(par.Jacobian(u, r), std.Jacobian(u, r), rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(par.Jacobian_u(u, r), std.Jacobian_u(u, r), rtol=1e-10, atol=1e-12)
 
 
 @pytest.mark.parametrize('periodic, shared', [(True, False), (False, True)])
@@ -252,7 +252,7 @@ def _check_independent_reproduce_shared(periodic):
         np.testing.assert_allclose(out_local, out_shared, **tol)
     np.testing.assert_allclose(local.reservoir_to_physical(r), shared.reservoir_to_physical(r), **tol)
     # same blocks, summed in a different order
-    np.testing.assert_allclose(local.Jacobian(u, r), shared.Jacobian(u, r), **tol)
+    np.testing.assert_allclose(local.Jacobian_u(u, r), shared.Jacobian_u(u, r), **tol)
     np.testing.assert_array_equal(local.state_positions, shared.state_positions)
 
 
@@ -430,7 +430,7 @@ def test_one_patch_without_halo_reproduces_the_single_readout_input_network(read
         np.testing.assert_allclose(out_par, out_std, rtol=1e-12, atol=1e-14)
     np.testing.assert_allclose(par.reservoir_to_physical(r, u=u), std.reservoir_to_physical(r, u=u),
                                rtol=1e-12, atol=1e-14)
-    np.testing.assert_allclose(par.Jacobian(u, r), std.Jacobian(u, r), rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(par.Jacobian_u(u, r), std.Jacobian_u(u, r), rtol=1e-10, atol=1e-12)
 
 
 def test_one_independent_patch_without_halo_reproduces_the_single_readout_input_network():
@@ -565,7 +565,7 @@ def _check_parallel_npz(shared, tmp_path):
         if not shared:
             assert net_back._forecast_sites == net._forecast_sites
     u, r = assert_same_closed_loop(esn, back, np.full((8, 1), 0.3))
-    np.testing.assert_array_equal(back.Jacobian(u, r), esn.Jacobian(u, r))
+    np.testing.assert_array_equal(back.Jacobian_u(u, r), esn.Jacobian_u(u, r))
     # a store saved before these training options existed loads with the defaults
     arrays = {k: v for k, v in esn.to_arrays().items()
               if k not in ('param_in_reservoir', 'connect', 'optimize_parameter_normalization')}

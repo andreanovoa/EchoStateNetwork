@@ -184,7 +184,7 @@ with `readout_input='params'`, where $\tilde{\mathbf{p}}$ is the normalized
 parameter vector; with `readout_input=True`, the readout reads
 $[\mathbf{r}_{p,n+1};\, \tilde{\mathbf{u}}_n[\mathcal{I}_p];\,
 \tilde{\mathbf{p}}]$. The ridge regression reads the same
-rows in the sample of every patch, and `Jacobian` adds the direct term of the
+rows in the sample of every patch, and `Jacobian_u` adds the direct term of the
 readout, $\mathbf{W}_{\mathrm{out},u}^\top\,\mathrm{diag}(1/\texttt{norm})$,
 on the columns that the readout reads. One patch that covers the whole domain
 without a halo is the single reservoir with the same option.
@@ -259,7 +259,7 @@ positions = esn.state_positions        # (40 + 6000,): sites of the rows of [u; 
 ```
 
 For an ensemble, `u` has shape `(N_dim, N_ens)` and `r` has shape
-`(N_r, N_ens)`; `Jacobian(u, r)` returns the open-loop Jacobian, whose rows of
+`(N_r, N_ens)`; `Jacobian_u(u, r)` returns the open-loop Jacobian, whose rows of
 patch $p$ are non-zero only in the columns of its window.
 
 Independent patches take one more keyword; the state, the positions, `step`,
