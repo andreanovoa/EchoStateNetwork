@@ -103,7 +103,7 @@ $$
 with the units numbered from 0 (Pathak et al. 2018; the `r2_mode` of
 [MagriLab/Adjoint-ESN](https://github.com/MagriLab/Adjoint-ESN)).
 $\mathbf{W}_\mathrm{out}$ keeps its size, the ridge regression and every
-validation strategy read the same squared units, and `Jacobian` includes the
+validation strategy read the same squared units, and `Jacobian_u` includes the
 factor $2 r_j$ of the squared units. The option works with the parallel layout,
 and the networks of independent patches inherit it.
 
@@ -356,6 +356,14 @@ Alignment: the washout's last output, `Y_wash[-1]`, is the one-step-ahead
 prediction of the frame *after* `wash`, so closed-loop prediction `forecast[i]`
 corresponds to data row `len(wash) + 1 + i`. Prepend `Y_wash[-1]` for a forecast
 that starts at row `len(wash)`.
+
+`Jacobian_u(u, r)` is the Jacobian of the output with respect to the input over
+one open-loop step, $\partial\mathbf{u}_{n+1}/\partial\mathbf{u}_n$.
+`Jacobian_r(r)` is that of the reservoir state over one closed-loop step,
+$\partial\mathbf{r}_{n+1}/\partial\mathbf{r}_n$, from which the Lyapunov
+exponents and covariant Lyapunov vectors of the network follow. It is not
+available with `patch_size` or `readout_input`. `Jacobian` is the earlier name of
+`Jacobian_u`.
 
 `run_test()` packages this — open-loop washout, closed-loop forecast, error
 against truth — over the held-out test tail, with plots. For a fair error

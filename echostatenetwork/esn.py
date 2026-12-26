@@ -838,7 +838,7 @@ class EchoStateNetwork:
         r"""Least-squares fit of `W` from `Wout`'s state block,
         $\arg\min_{\mathbf{X}} \lVert \mathbf{W}_\mathrm{out}[:N_\mathrm{units}]\,\mathbf{X}
         - \mathbf{W} \rVert_F$, shape ``(N_dim, N_units)``. Sketched (commented-out) in
-        `Jacobian` as a building block for a closed-loop Jacobian; not currently used
+        `Jacobian_u` as a building block for a closed-loop Jacobian; not currently used
         anywhere, since the closed-loop Jacobian is unimplemented.
         """
         # if not hasattr(self, '_WCout'):
@@ -1223,14 +1223,14 @@ class EchoStateNetwork:
         $\sigma_\mathrm{in}\,\mathbf{W}_\mathrm{in,1}\,\mathrm{diag}(1/\texttt{norm})$,
         shape ``(N_units, N_dim_in)``, where $\mathbf{W}_\mathrm{in,1}$ is `Win` with
         the bias column dropped. This is *not* the full $\partial\mathbf{r}/\partial\mathbf{u}$:
-        `Jacobian` additionally applies the $\mathrm{diag}(1-\mathbf{r}^2)$ factor from
+        `Jacobian_u` additionally applies the $\mathrm{diag}(1-\mathbf{r}^2)$ factor from
         differentiating $\tanh$. Cached via `functools.cached_property` and
         invalidated whenever `Win` is reassigned. Not defined for the parallel
-        layout, whose `Jacobian` assembles the blocks of the patches instead.
+        layout, whose `Jacobian_u` assembles the blocks of the patches instead.
         """
         if self.patch_size is not None:
             raise ValueError('dr_di is not defined for the parallel layout (patch_size); '
-                             'Jacobian assembles the blocks of the patches.')
+                             'Jacobian_u assembles the blocks of the patches.')
         norm = self.norm.copy()
 
         Win_1 = self.Win[:, :self.N_dim_in]  # type: Union[csr_matrix, np.ndarray]
@@ -1801,7 +1801,7 @@ class EchoStateNetwork:
                 Y[i] = u
         return Y, u, r
 
-    def Jacobian(self, u_in, r_in, open_loop_J=True):
+    def Jacobian_u(self, u_in, r_in, open_loop_J=True):
         r"""Analytical Jacobian of the one-step map, $\mathbf{J} = \partial\mathbf{u}_{n+1}/\partial\mathbf{u}_n$,
         obtained by differentiating `step` through $\tanh$:
 
@@ -1908,8 +1908,59 @@ class EchoStateNetwork:
 
         return J
 
+    def Jacobian(self, u_in, r_in, open_loop_J=True):
+        """Alias of `Jacobian_u` (the name of earlier versions)."""
+        return self.Jacobian_u(u_in, r_in, open_loop_J)
+
+    def Jacobian_r(self, r):
+        r"""Analytical Jacobian of the closed-loop reservoir map, $\partial\mathbf{r}_{n+1}/\partial\mathbf{r}_n$, whose
+        input is the readout of $\mathbf{r}_n$ (Margazoglou & Magri 2023). It is the tangent dynamics of the reservoir, from
+        which its Lyapunov exponents and covariant Lyapunov vectors follow. `Jacobian_u` is that of the outputs, open loop.
+
+        $$
+        \mathbf{J}_r = (1-\alpha)\,\mathbf{I} + \alpha\,\mathrm{diag}\!\left(1-\tilde{\mathbf{x}}^{\,2}\right)
+        \left(\rho\mathbf{W} + \sigma_\mathrm{in}\,\mathbf{W}_\mathrm{in,1}\,\mathrm{diag}(1/\texttt{norm})\,
+        \mathbf{W}_\mathrm{out,1}^\mathrm{T}\,\mathbf{D}\right),
+        $$
+
+        where $\tilde{\mathbf{x}}$ is the tanh of the step from $\mathbf{r}_n$ and $\mathbf{D}$ is the identity, or with
+        `r2_mode` the derivative of the squared units, $D_{jj} = 2 r_{n,j}$. $\mathbf{W}_\mathrm{out,1}$ holds the columns of
+        `Wout` of the observed components (`observed_idx`), which are those fed back; `input_parameters` are constant.
+
+        Parameters
+        ----------
+        r : np.ndarray
+            Reservoir state $\mathbf{r}_n$, shape ``(N_units,)`` or ``(N_units, N_ens)``.
+
+        Returns
+        -------
+        np.ndarray
+            Jacobian, shape ``(N_units, N_units)`` if ``N_ens == 1``, else ``(N_units, N_units, N_ens)``.
+
+        Raises
+        ------
+        NotImplementedError
+            With the parallel layout (`patch_size`), or with `readout_input`, whose closed loop has the input as a
+            second state.
+        """
+        assert self.trained, 'ESN must be trained before computing the Jacobian. Call ESN.train() first.'
+        if self.patch_size is not None or self.readout_input:
+            raise NotImplementedError('Jacobian_r: not implemented with patch_size or readout_input')
+        r = np.asarray(r, dtype=float).reshape(self.N_units, -1)
+        rout = self.closed_loop_step(self.reservoir_to_physical(r), r)[1]
+        x_tanh = (rout - (1. - self.leak_rate) * r) / self.leak_rate
+        tt, D = self.leak_rate * (1. - x_tanh ** 2), self._readout_derivative(r)
+        observed = np.asarray(self.observed_idx)
+        feedback = self.dr_di[:, :len(observed)] @ self.Wout[:self.N_units, observed].T
+        W = self.rho * (self.W.toarray() if issparse(self.W) else np.asarray(self.W))
+        J = np.empty((self.N_units, self.N_units, r.shape[1]))
+        for i in range(r.shape[1]):
+            J[:, :, i] = tt[:, i, np.newaxis] * (W + feedback * D[:, i])
+        J[np.diag_indices(self.N_units)] += 1. - self.leak_rate
+        return J[..., 0] if r.shape[1] == 1 else J
+
     def _independent_jacobian(self, u_in, r_in):
-        """Backend of `Jacobian` with independent patches: the Jacobian of the network
+        """Backend of `Jacobian_u` with independent patches: the Jacobian of the network
         of every patch, rows of the sites of the patch, scattered into the columns of
         its window."""
         u = u_in[:, np.newaxis] if u_in.ndim == 1 else u_in
@@ -1918,7 +1969,7 @@ class EchoStateNetwork:
         n_window = self._n_window
         J = np.zeros((self.N_dim, self.N_dim_in, N_ens))
         for p, (net, window) in enumerate(zip(self.patches, self._patch_windows(u))):
-            J_p = net.Jacobian(window, r[p * n:(p + 1) * n]).reshape(n_window, self._n_in, N_ens)
+            J_p = net.Jacobian_u(window, r[p * n:(p + 1) * n]).reshape(n_window, self._n_in, N_ens)
             sites = self.patch_sites[p]
             inside = sites >= 0
             J[p * G:(p + 1) * G][:, sites[inside]] += J_p[H:H + G][:, :n_window][:, inside]
@@ -1926,7 +1977,7 @@ class EchoStateNetwork:
         return J[..., 0] if N_ens == 1 else J
 
     def _patch_jacobian(self, tt):
-        """Backend of `Jacobian` for the parallel layout: scatter the block
+        """Backend of `Jacobian_u` for the parallel layout: scatter the block
         ``Wout_1^T diag(tt_p) sigma_in Win_1 diag(1/norm[window])`` of every patch p
         into the rows of its sites and the columns of its window (and of the
         parameters), plus, with `readout_input`, the direct term

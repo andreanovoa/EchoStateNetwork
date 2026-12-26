@@ -5,9 +5,9 @@ from echostatenetwork import EchoStateNetwork
 
 
 def assert_jacobian(esn, u, r, eps=1e-5, rtol=1e-6, atol=1e-8):
-    """Compare `esn.Jacobian(u, r)` with central finite differences of `esn.step`, one input column at a time; return
+    """Compare `esn.Jacobian_u(u, r)` with central finite differences of `esn.step`, one input column at a time; return
     the analytical Jacobian."""
-    J = esn.Jacobian(u, r)
+    J = esn.Jacobian_u(u, r)
     columns = []
     for j in range(u.shape[0]):
         up, um = u.copy(), u.copy()

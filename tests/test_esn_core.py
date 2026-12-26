@@ -212,6 +212,27 @@ def test_jacobian_matches_finite_differences(leak_rate, r2_mode):
     assert_jacobian(esn, data[5].reshape(-1, 1).copy(), r, eps=1e-3, atol=1e-9 if r2_mode else 1e-8)
 
 
+@pytest.mark.parametrize("Win_type", ["sparse", "dense"])
+@pytest.mark.parametrize("kwargs", [{}, dict(leak_rate=0.6), dict(r2_mode=True, leak_rate=0.6), dict(observed_idx=[0, 2])])
+def test_reservoir_jacobian_matches_finite_differences(kwargs, Win_type):
+    # of the closed-loop reservoir map, per member of an ensemble, and again after a second training
+    data = np.random.default_rng(13).normal(size=(120, 3)).cumsum(axis=0) * 0.1
+    esn = EchoStateNetwork(data[:1].T, dt=1, N_units=12, upsample=1, t_train=60, t_val=20, t_test=20, N_wash=5, seed=0,
+                           tikh=1e-3, sigma_in=0.5, Win_type=Win_type, hyperparameters_to_optimize=[], **kwargs)
+    r = 0.3 * np.random.default_rng(2).normal(size=(esn.N_units, 2))
+    step, eps = lambda r: esn.closed_loop_step(esn.reservoir_to_physical(r), r)[1], 1e-5
+    for series in (data, data[::-1] * 2.):
+        esn.train(series, plot_training=False, force=True)
+        J = esn.Jacobian_r(r)
+        assert J.shape == (12, 12, 2)
+        u = esn.outputs_to_inputs(esn.reservoir_to_physical(r))
+        np.testing.assert_array_equal(esn.Jacobian(u, r), esn.Jacobian_u(u, r))     # the name of earlier versions
+        np.testing.assert_allclose(esn.Jacobian_r(r[:, 1]), J[..., 1], atol=1e-14)
+        for j in range(esn.N_units):
+            dr = eps * np.eye(esn.N_units)[:, [j]]
+            np.testing.assert_allclose(J[:, j], (step(r + dr) - step(r - dr)) / (2 * eps), atol=1e-7)
+
+
 def _train_single_series(strategy, seed=20, **esn_kwargs):
     """Small single-series training run for the Racca & Magri (2021)
     single-series validation strategies (_SSV/_WFV/_KFV); returns the ESN.
