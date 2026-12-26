@@ -55,3 +55,12 @@ the reference implementation of the recycle-validation ESN:
 > Racca, A., & Magri, L. (2021). Robust optimization and validation of echo state
 > networks for learning chaotic dynamics. *Neural Networks*, 142, 252-268.
 > [doi:10.1016/j.neunet.2021.05.004](https://doi.org/10.1016/j.neunet.2021.05.004)
+
+`Jacobian_r`, the Jacobian of the reservoir state, follows the implementation by Defne Ozan in
+[MagriLab/Adjoint-ESN](https://github.com/MagriLab/Adjoint-ESN), also in
+[MagriLab/EchoStateNetwork](https://github.com/MagriLab/EchoStateNetwork), and the formulation of
+Margazoglou & Magri (2023):
+
+> Margazoglou, G., & Magri, L. (2023). Stability analysis of chaotic systems from data.
+> *Nonlinear Dynamics*, 111, 8799-8819.
+> [doi:10.1007/s11071-023-08285-1](https://doi.org/10.1007/s11071-023-08285-1)
