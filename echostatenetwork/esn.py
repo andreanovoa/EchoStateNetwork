@@ -773,7 +773,7 @@ class EchoStateNetwork:
         """Pickle (also `copy`): the attributes of the network, and `dt_ESN`, which echostatenetwork 0.2.3 and
         earlier store and read, so that they load a network pickled by this version."""
         state = self.__dict__.copy()
-        for cache in ('_rest_cache', '_dr_di_cache'):       # hold the matrices again; rebuilt on demand
+        for cache in ('_rest_cache', '_dr_di_cache', 'dr_di'):  # hold the matrices again; 'dr_di': 0.8.0 and earlier
             state.pop(cache, None)
         if '_dt_data' in state:
             state['dt_ESN'] = self.dt_ESN
