@@ -228,6 +228,13 @@ def test_reservoir_jacobian_matches_finite_differences(kwargs, Win_type):
         u = esn.outputs_to_inputs(esn.reservoir_to_physical(r))
         np.testing.assert_array_equal(esn.Jacobian(u, r), esn.Jacobian_u(u, r))     # the name of earlier versions
         np.testing.assert_allclose(esn.Jacobian_r(r[:, 1]), J[..., 1], atol=1e-14)
+        V = np.random.default_rng(3).normal(size=(esn.N_units, 4))
+        r_next, JV = esn.tangent_step(r[:, 1], V)
+        np.testing.assert_array_equal(r_next, step(r[:, 1:])[:, 0])
+        np.testing.assert_allclose(JV, J[..., 1] @ V, atol=1e-12)
+        np.testing.assert_allclose(esn.tangent_step(r[:, 1:], V[:, 0])[1], JV[:, 0], atol=1e-12)
+        with pytest.raises(ValueError):
+            esn.tangent_step(r, V)
         for j in range(esn.N_units):
             dr = eps * np.eye(esn.N_units)[:, [j]]
             np.testing.assert_allclose(J[:, j], (step(r + dr) - step(r - dr)) / (2 * eps), atol=1e-7)

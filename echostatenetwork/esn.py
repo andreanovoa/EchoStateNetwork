@@ -1959,6 +1959,48 @@ class EchoStateNetwork:
         J[np.diag_indices(self.N_units)] += 1. - self.leak_rate
         return J[..., 0] if r.shape[1] == 1 else J
 
+    def tangent_step(self, r, V):
+        r"""One closed-loop step of the reservoir state and of tangent vectors, $\mathbf{r}_{n+1}$ and
+        $\mathbf{J}_r\mathbf{V}$, with $\mathbf{J}_r$ of `Jacobian_r`. The product is taken factor by factor, without the
+        ``(N_units, N_units)`` matrix, so it is much faster than ``Jacobian_r(r) @ V`` for a few vectors, as in the
+        computation of Lyapunov exponents and covariant Lyapunov vectors.
+
+        Parameters
+        ----------
+        r : np.ndarray
+            Reservoir state $\mathbf{r}_n$, one state only, shape ``(N_units,)`` or ``(N_units, 1)``.
+        V : np.ndarray
+            Tangent vectors in the columns, shape ``(N_units, n_vectors)`` or ``(N_units,)``.
+
+        Returns
+        -------
+        r_out : np.ndarray
+            Next reservoir state, of the shape of `r`.
+        V_out : np.ndarray
+            $\mathbf{J}_r\mathbf{V}$, of the shape of `V`.
+
+        Raises
+        ------
+        ValueError
+            If `r` holds more than one state.
+        NotImplementedError
+            With the parallel layout (`patch_size`), or with `readout_input`, as `Jacobian_r`.
+        """
+        assert self.trained, 'ESN must be trained before computing the Jacobian. Call ESN.train() first.'
+        if self.patch_size is not None or self.readout_input:
+            raise NotImplementedError('tangent_step: not implemented with patch_size or readout_input')
+        r, V = np.asarray(r, dtype=float), np.asarray(V, dtype=float)
+        if r.size != self.N_units:
+            raise ValueError(f'tangent_step takes one reservoir state of {self.N_units} units, got shape {r.shape}')
+        r1, V1 = r.reshape(-1, 1), V.reshape(self.N_units, -1)
+        rout = self.closed_loop_step(self.reservoir_to_physical(r1), r1)[1]
+        x_tanh = (rout - (1. - self.leak_rate) * r1) / self.leak_rate
+        observed = np.asarray(self.observed_idx)
+        dU = self.Wout[:self.N_units, observed].T @ (self._readout_derivative(r1) * V1)
+        V_out = (1. - self.leak_rate) * V1 + self.leak_rate * (1. - x_tanh ** 2) * (
+            self.rho * (self.W @ V1) + self.dr_di[:, :len(observed)] @ dU)
+        return rout.reshape(r.shape), V_out.reshape(V.shape)
+
     def _independent_jacobian(self, u_in, r_in):
         """Backend of `Jacobian_u` with independent patches: the Jacobian of the network
         of every patch, rows of the sites of the patch, scattered into the columns of
