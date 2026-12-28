@@ -14,7 +14,7 @@ from contextlib import contextmanager, redirect_stdout, suppress
 from copy import deepcopy
 
 # Validation methods
-from functools import cached_property, lru_cache, partial, partialmethod
+from functools import lru_cache, partial, partialmethod
 from itertools import product
 
 import matplotlib.backends.backend_pdf as plt_pdf
@@ -658,7 +658,7 @@ class EchoStateNetwork:
 
 
     def _invalidate_jacobian_cache(self):
-        self.__dict__.pop('dr_di', None)
+        self.__dict__.pop('_dr_di_cache', None)
 
 
     @property
@@ -773,7 +773,8 @@ class EchoStateNetwork:
         """Pickle (also `copy`): the attributes of the network, and `dt_ESN`, which echostatenetwork 0.2.3 and
         earlier store and read, so that they load a network pickled by this version."""
         state = self.__dict__.copy()
-        state.pop('_rest_cache', None)                      # holds the matrices again; rebuilt on demand
+        for cache in ('_rest_cache', '_dr_di_cache'):       # hold the matrices again; rebuilt on demand
+            state.pop(cache, None)
         if '_dt_data' in state:
             state['dt_ESN'] = self.dt_ESN
         # the conventions of this version, stored so that `__setstate__` tells them from those of a network
@@ -1059,7 +1060,7 @@ class EchoStateNetwork:
         attributes of `EchoStateNetwork` that are values (not methods or properties), except `_PATCH_EXCLUDED`."""
         options = {k: getattr(self, k) for k, v in vars(EchoStateNetwork).items()
                    if not k.startswith('_') and k not in _PATCH_EXCLUDED and not callable(v)
-                   and not isinstance(v, (property, cached_property, staticmethod, classmethod))}
+                   and not isinstance(v, (property, staticmethod, classmethod))}
         return options
 
     def _patch_record(self, data, p):
@@ -1217,33 +1218,33 @@ class EchoStateNetwork:
         self._norm = value.flatten()
 
 
-    @cached_property
+    @property
     def dr_di(self) -> csr_matrix | np.ndarray:
         r"""Linear (pre-activation) part of the input-to-reservoir Jacobian,
         $\sigma_\mathrm{in}\,\mathbf{W}_\mathrm{in,1}\,\mathrm{diag}(1/\texttt{norm})$,
         shape ``(N_units, N_dim_in)``, where $\mathbf{W}_\mathrm{in,1}$ is `Win` with
         the bias column dropped. This is *not* the full $\partial\mathbf{r}/\partial\mathbf{u}$:
         `Jacobian_u` additionally applies the $\mathrm{diag}(1-\mathbf{r}^2)$ factor from
-        differentiating $\tanh$. Cached via `functools.cached_property` and
-        invalidated whenever `Win` is reassigned. Not defined for the parallel
+        differentiating $\tanh$. Cached until `Win`, `sigma_in`,
+        `sigma_param` or `norm` is reassigned (not if `Win` is edited in place). Not defined for the parallel
         layout, whose `Jacobian_u` assembles the blocks of the patches instead.
         """
         if self.patch_size is not None:
             raise ValueError('dr_di is not defined for the parallel layout (patch_size); '
                              'Jacobian_u assembles the blocks of the patches.')
-        norm = self.norm.copy()
-
-        Win_1 = self.Win[:, :self.N_dim_in]  # type: Union[csr_matrix, np.ndarray]
+        norm = self.norm
         g = self.sigma_in * 1.0 / norm
         if self.sigma_param is not None and self.input_parameters is not None:
             n_par = self._n_param(self.input_parameters)
             g[self.N_dim_in - n_par:] = self.sigma_param / norm[self.N_dim_in - n_par:]
 
-        if issparse(Win_1):
+        cache = self.__dict__.get('_dr_di_cache')
+        if cache is None or not np.array_equal(cache[0], g):
+            Win_1 = self.Win[:, :self.N_dim_in]  # type: Union[csr_matrix, np.ndarray]
             # .multiply returns a COO matrix: convert back to CSR for efficient products
-            return csr_matrix(Win_1.multiply(g[np.newaxis, :]))
-        else:
-            return Win_1 * g[np.newaxis, :]
+            dr_di = csr_matrix(Win_1.multiply(g[np.newaxis, :])) if issparse(Win_1) else Win_1 * g[np.newaxis, :]
+            cache = self._dr_di_cache = (g, dr_di)
+        return cache[1]
 
 
     @property
