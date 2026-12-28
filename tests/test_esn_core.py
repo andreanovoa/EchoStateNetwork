@@ -228,9 +228,35 @@ def test_reservoir_jacobian_matches_finite_differences(kwargs, Win_type):
         u = esn.outputs_to_inputs(esn.reservoir_to_physical(r))
         np.testing.assert_array_equal(esn.Jacobian(u, r), esn.Jacobian_u(u, r))     # the name of earlier versions
         np.testing.assert_allclose(esn.Jacobian_r(r[:, 1]), J[..., 1], atol=1e-14)
+        V = np.random.default_rng(3).normal(size=(esn.N_units, 4))
+        r_next, JV = esn.tangent_step(r[:, 1], V)
+        np.testing.assert_array_equal(r_next, step(r[:, 1:])[:, 0])
+        np.testing.assert_allclose(JV, J[..., 1] @ V, atol=1e-12)
+        np.testing.assert_allclose(esn.tangent_step(r[:, 1:], V[:, 0])[1], JV[:, 0], atol=1e-12)
+        for bad_r, bad_V in ((r, V), (r[:, 1], V.T)):       # an ensemble; vectors in the rows
+            with pytest.raises(ValueError):
+                esn.tangent_step(bad_r, bad_V)
         for j in range(esn.N_units):
             dr = eps * np.eye(esn.N_units)[:, [j]]
             np.testing.assert_allclose(J[:, j], (step(r + dr) - step(r - dr)) / (2 * eps), atol=1e-7)
+
+
+@pytest.mark.parametrize("Win_type", ["sparse", "dense"])
+def test_jacobians_follow_a_change_of_the_input_scaling(Win_type):
+    # dr_di is cached: sigma_in and norm set by hand after a first Jacobian must not leave the old one in use
+    data = np.random.default_rng(13).normal(size=(120, 3)).cumsum(axis=0) * 0.1
+    esn = EchoStateNetwork(data[:1].T, dt=1, N_units=12, upsample=1, t_train=60, t_val=20, t_test=20, N_wash=5, seed=0,
+                           tikh=1e-3, sigma_in=0.5, Win_type=Win_type, hyperparameters_to_optimize=[])
+    esn.train(data, plot_training=False)
+    r, V = 0.3 * np.random.default_rng(2).normal(size=(esn.N_units, 1)), np.eye(esn.N_units)
+    step, eps = lambda r: esn.closed_loop_step(esn.reservoir_to_physical(r), r)[1], 1e-5
+    esn.tangent_step(r, V)
+    for name, value in (('sigma_in', 2.0), ('norm', 3.0 * esn.norm)):
+        setattr(esn, name, value)
+        J = np.hstack([(step(r + eps * v[:, None]) - step(r - eps * v[:, None])) / (2 * eps) for v in V])
+        np.testing.assert_allclose(esn.tangent_step(r, V)[1], J, atol=1e-7)
+        np.testing.assert_allclose(esn.Jacobian_r(r), J, atol=1e-7)
+        assert_jacobian(esn, data[5].reshape(-1, 1).copy(), r, eps=1e-5, atol=1e-7)
 
 
 def _train_single_series(strategy, seed=20, **esn_kwargs):

@@ -363,7 +363,9 @@ one open-loop step, $\partial\mathbf{u}_{n+1}/\partial\mathbf{u}_n$.
 $\partial\mathbf{r}_{n+1}/\partial\mathbf{r}_n$, from which the Lyapunov
 exponents and covariant Lyapunov vectors of the network follow. It is not
 available with `patch_size` or `readout_input`. `Jacobian` is the earlier name of
-`Jacobian_u`.
+`Jacobian_u`. To advance a few tangent vectors `V`, use
+`r_next, JV = tangent_step(r, V)`: it returns the next reservoir state and
+`Jacobian_r(r) @ V` without building the full matrix, which is much faster.
 
 `run_test()` packages this — open-loop washout, closed-loop forecast, error
 against truth — over the held-out test tail, with plots. For a fair error
