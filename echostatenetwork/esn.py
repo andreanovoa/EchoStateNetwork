@@ -1983,7 +1983,7 @@ class EchoStateNetwork:
         Raises
         ------
         ValueError
-            If `r` holds more than one state.
+            If `r` holds more than one state, or the rows of `V` are not the units.
         NotImplementedError
             With the parallel layout (`patch_size`), or with `readout_input`, as `Jacobian_r`.
         """
@@ -1993,6 +1993,8 @@ class EchoStateNetwork:
         r, V = np.asarray(r, dtype=float), np.asarray(V, dtype=float)
         if r.size != self.N_units:
             raise ValueError(f'tangent_step takes one reservoir state of {self.N_units} units, got shape {r.shape}')
+        if V.ndim not in (1, 2) or V.shape[0] != self.N_units:
+            raise ValueError(f'tangent_step takes V of shape ({self.N_units}, n_vectors), got shape {V.shape}')
         r1, V1 = r.reshape(-1, 1), V.reshape(self.N_units, -1)
         rout = self.closed_loop_step(self.reservoir_to_physical(r1), r1)[1]
         x_tanh = (rout - (1. - self.leak_rate) * r1) / self.leak_rate

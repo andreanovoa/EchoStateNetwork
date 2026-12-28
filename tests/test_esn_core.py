@@ -233,8 +233,9 @@ def test_reservoir_jacobian_matches_finite_differences(kwargs, Win_type):
         np.testing.assert_array_equal(r_next, step(r[:, 1:])[:, 0])
         np.testing.assert_allclose(JV, J[..., 1] @ V, atol=1e-12)
         np.testing.assert_allclose(esn.tangent_step(r[:, 1:], V[:, 0])[1], JV[:, 0], atol=1e-12)
-        with pytest.raises(ValueError):
-            esn.tangent_step(r, V)
+        for bad_r, bad_V in ((r, V), (r[:, 1], V.T)):       # an ensemble; vectors in the rows
+            with pytest.raises(ValueError):
+                esn.tangent_step(bad_r, bad_V)
         for j in range(esn.N_units):
             dr = eps * np.eye(esn.N_units)[:, [j]]
             np.testing.assert_allclose(J[:, j], (step(r + dr) - step(r - dr)) / (2 * eps), atol=1e-7)
