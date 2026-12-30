@@ -450,6 +450,18 @@ def test_a_pickle_stores_dt_ESN_for_older_versions_and_an_older_pickle_keeps_it(
         assert np.allclose(split(old), split(new)), cls.__name__
 
 
+@pytest.mark.parametrize('cls', [EchoStateNetwork, _OwnSetstate])
+def test_a_network_pickled_again_drops_the_dr_di_of_older_versions(cls):
+    # 0.8.0 and earlier stored dr_di, and read it back even after a change of sigma_in: pickled again, it must not stay
+    esn = cls(DATA.T, **QUICK)
+    esn.train(DATA, plot_training=False)
+    vars(esn)['dr_di'] = esn.dr_di                                      # as 0.8.0 left it after a Jacobian
+    esn.sigma_in *= 2
+    back = pickle.loads(pickle.dumps(esn))
+    assert 'dr_di' not in vars(back)
+    assert abs(back.dr_di - esn.dr_di).max() == 0
+
+
 def test_the_split_of_a_network_pickled_before_this_version():
     # 280 + 40 steps fill 80% of the 400 steps, as an inferred t_train does, but 40 is not 20% of them; 256 + 64 is
     # the split that train infers, but split_summary says that t_val was given: a given split is kept on other data,
