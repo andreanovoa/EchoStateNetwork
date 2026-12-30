@@ -8,8 +8,11 @@ import warnings
 import numpy as np
 import pytest
 from conftest import assert_jacobian
+from scipy.sparse import csr_matrix
+from scipy.sparse.linalg import eigs
 
 from echostatenetwork import EchoStateNetwork, validation
+from echostatenetwork.esn import _spectral_radius
 
 
 def _segments(lengths, N_dim, seed):
@@ -159,6 +162,35 @@ def test_spectral_radius_arpack_fallback():
     esn = EchoStateNetwork(np.zeros((3, 1)), dt=0.1, N_units=150, N_wash=10, seed=0)
     esn._generate_W_Win(seed=esn.seed)
     assert np.isclose(np.abs(np.linalg.eigvals(esn.W.toarray())).max(), 1.0, atol=1e-8)
+
+
+@pytest.mark.parametrize('N_units, connect, seed', [(100, 3, 181), (1200, 3, 3), (1001, 1, 153)])
+def test_a_new_reservoir_has_unit_spectral_radius(N_units, connect, seed):
+    # Up to 0.9.0, the single eigenvalue asked of ARPACK was not the largest one with these seeds, and W had a spectral
+    # radius of 1.002, 1.018 and 1.004 (with scipy 1.18 on macOS: other builds of ARPACK can miss other seeds).
+    esn = EchoStateNetwork(np.zeros((3, 1)), dt=0.1, N_units=N_units, connect=connect, seed=seed)
+    esn._generate_W_Win(seed=seed)
+    assert np.isclose(np.abs(np.linalg.eigvals(esn.W.toarray())).max(), 1.0, rtol=0, atol=1e-10)
+
+
+@pytest.mark.parametrize('N_units', [300, 1200])
+def test_the_spectral_radius_keeps_the_digits_of_a_right_single_eigenvalue(N_units):
+    # so that a network trained again from its seed is that of the earlier versions, bit for bit (not at 100 units,
+    # where the last digits of ARPACK's eigenvalue are not always the same)
+    rng = np.random.default_rng(0)
+    W = csr_matrix(rng.uniform(-1, 1, (N_units, N_units)) * (rng.random((N_units, N_units)) < 3 / (N_units - 1)))
+    single = np.abs(eigs(W, k=1, which='LM', v0=np.full(N_units, 1 / np.sqrt(N_units)), return_eigenvectors=False))[0]
+    if not np.isclose(single, np.abs(np.linalg.eigvals(W.toarray())).max(), rtol=1e-10, atol=0):
+        pytest.skip('the ARPACK of this scipy misses the largest eigenvalue of this reservoir')
+    assert _spectral_radius(W) == single
+
+
+@pytest.mark.parametrize('N_units, connect, seed', [(10, 1, 2), (1001, 0.3, 1)])
+def test_a_reservoir_without_closed_loops_is_refused(N_units, connect, seed):
+    # its connections form no cycle: every eigenvalue is 0, and no scaling gives a unit spectral radius
+    esn = EchoStateNetwork(np.zeros((3, 1)), dt=0.1, N_units=N_units, connect=connect, seed=seed)
+    with pytest.raises(ValueError, match='raise connect or change the seed'):
+        esn._generate_W_Win(seed=seed)
 
 
 @pytest.mark.parametrize('leak_rate, scale_bias_in', [(0.35, True), (1.0, False)])

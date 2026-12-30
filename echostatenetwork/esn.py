@@ -21,7 +21,8 @@ import matplotlib.backends.backend_pdf as plt_pdf
 import matplotlib.pyplot as plt
 import numpy as np
 from scipy.sparse import csr_matrix, issparse, lil_matrix
-from scipy.sparse.linalg import ArpackNoConvergence
+from scipy.sparse.csgraph import connected_components
+from scipy.sparse.linalg import ArpackError
 from scipy.sparse.linalg import eigs as sparse_eigs
 
 from . import validation
@@ -31,6 +32,45 @@ logger = logging.getLogger(__name__)
 
 #: `Win_type` options; 'sparse_dense_bias' gives every neuron the bias column (see `EchoStateNetwork.Win`)
 WIN_TYPES = ('sparse', 'sparse_dense_bias', 'dense')
+
+
+def _spectral_radius(W) -> float:
+    """Largest modulus of the eigenvalues of a new reservoir, `W` (sparse, square); 0 if no connections form a loop.
+
+    Many eigenvalues of a random reservoir have nearly the largest modulus, and ARPACK can converge to one of the
+    others when it looks for a single eigenvalue in its default subspace of 20 vectors. Up to version 0.9.0, the
+    radius was therefore up to 3 % too small (and the spectral radius of the rescaled `W` that much above 1) in
+    about 4 % of the reservoirs of 300 units, 17 % of those of 1000 and 80 % of those of 10 000.
+
+    The single eigenvalue is now checked. The eigenvalues of `W` are those of its strongly connected components, the
+    sets of units that reach each other. Those of a component of up to 1000 units are computed exactly, as a dense
+    matrix (0.2 s); larger components use ARPACK with 20 eigenvalues in a subspace of 80 vectors.
+    """
+    def arpack(A, k=1, ncv=None):
+        N = A.shape[0]                      # a fixed starting vector: that of ARPACK differs between processes
+        return np.abs(sparse_eigs(A, k=k, ncv=ncv, which='LM', v0=np.full(N, 1.0 / np.sqrt(N)),
+                                  return_eigenvectors=False)).max()
+
+    def dense(A):
+        return np.abs(np.linalg.eigvals(A.toarray())).max()
+
+    try:
+        single = arpack(W)
+    except ArpackError:                     # no convergence, for some seeds: the dense eigenvalues, as up to 0.9.0
+        return dense(W)
+
+    _, component = connected_components(W, connection='strong')
+    size = np.bincount(component)
+    radius = np.abs(W.diagonal()[size[component] == 1]).max(initial=0.0)
+    for c in np.flatnonzero(size > 1):
+        A = W[component == c][:, component == c]
+        try:
+            radius = max(radius, arpack(A, k=20, ncv=80) if size[c] > 1000 else dense(A))
+        except ArpackError:
+            radius = max(radius, dense(A))
+    # A right single eigenvalue is returned to the last digit, so that a network trained again from its seed is that of
+    # the earlier versions, bit for bit. Otherwise, 12 digits are kept: the last ones depend on the number of threads.
+    return single if np.isclose(single, radius, rtol=1e-10, atol=0) else float(f'{radius:.12g}')
 
 
 def add_pdf_page(pdf, fig):
@@ -2870,19 +2910,11 @@ class EchoStateNetwork:
         if not hasattr(self, '_W'):
             W = csr_matrix(rng0.uniform(low=-1, high=1, size=(self.N_units, self.N_units)) *
                         (rng0.random(size=(self.N_units, self.N_units)) < (1 - self.sparsity)))
-            # scale W by the spectral radius to have unitary spectral radius.
-            # ARPACK's default starting vector is unseeded, which makes the
-            # radius (and so W, W_out) differ between processes with the same
-            # seed; a fixed v0 keeps it deterministic without consuming rng0.
-            v0 = np.full(self.N_units, 1.0 / np.sqrt(self.N_units))
-            try:
-                spectral_radius = np.abs(sparse_eigs(W, k=1, which='LM', v0=v0,
-                                                     return_eigenvectors=False))[0]
-            except ArpackNoConvergence:
-                # seed-dependent ARPACK stagnation on small reservoirs; dense
-                # eigenvalues are exact and cheap at typical N_units
-                spectral_radius = np.abs(np.linalg.eigvals(W.toarray())).max()
-            self.W = (1. / spectral_radius) * W
+            radius = _spectral_radius(W)
+            if radius == 0:
+                raise ValueError(f'the reservoir of {self.N_units} units with connect={self.connect} has no closed '
+                                 'loop of connections, so its spectral radius is 0: raise connect or change the seed.')
+            self.W = (1. / radius) * W
         if drawn:       # what drew W and Win: train() keeps them while it holds (_stale_reservoir)
             # seed None: drawn from the generator rng, after the noise of the inputs, which no given seed reproduces
             self._reservoir_key = dict(self._reservoir_options(), seed=seed)
