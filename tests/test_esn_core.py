@@ -175,14 +175,27 @@ def test_a_new_reservoir_has_unit_spectral_radius(N_units, connect, seed):
 
 @pytest.mark.parametrize('N_units', [300, 1200])
 def test_the_spectral_radius_keeps_the_digits_of_a_right_single_eigenvalue(N_units):
-    # so that a network trained again from its seed is that of the earlier versions, bit for bit (not at 100 units,
-    # where the last digits of ARPACK's eigenvalue are not always the same)
+    # so that a network trained again from its seed is that of the earlier versions, bit for bit (from 128 units:
+    # the last digits of smaller ones were not always the same)
     rng = np.random.default_rng(0)
     W = csr_matrix(rng.uniform(-1, 1, (N_units, N_units)) * (rng.random((N_units, N_units)) < 3 / (N_units - 1)))
     single = np.abs(eigs(W, k=1, which='LM', v0=np.full(N_units, 1 / np.sqrt(N_units)), return_eigenvectors=False))[0]
     if not np.isclose(single, np.abs(np.linalg.eigvals(W.toarray())).max(), rtol=1e-10, atol=0):
         pytest.skip('the ARPACK of this scipy misses the largest eigenvalue of this reservoir')
     assert _spectral_radius(W) == single
+
+
+@pytest.mark.parametrize('N_units, seed', [(64, 0), (100, 0), (100, 1), (126, 0), (300, 356)])
+def test_a_seed_draws_one_reservoir(N_units, seed):
+    # Up to 0.9.0, the last digits of W depended on the address of a vector of ARPACK below 128 units, which the arrays
+    # held here move, and on a random restart for a few larger reservoirs, such as the last one (scipy 1.18 on macOS).
+    held, drawn = [], set()
+    for k in range(24):
+        held.append([np.zeros(N_units) for _ in range(k % 5)])
+        esn = EchoStateNetwork(np.zeros((3, 1)), dt=0.1, N_units=N_units, seed=seed)
+        esn._generate_W_Win(seed=seed)
+        drawn.add(esn.W.data.tobytes())
+    assert len(drawn) == 1
 
 
 @pytest.mark.parametrize('N_units, connect, seed', [(10, 1, 2), (1001, 0.3, 1)])

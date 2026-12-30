@@ -33,6 +33,9 @@ logger = logging.getLogger(__name__)
 #: `Win_type` options; 'sparse_dense_bias' gives every neuron the bias column (see `EchoStateNetwork.Win`)
 WIN_TYPES = ('sparse', 'sparse_dense_bias', 'dense')
 
+#: ARPACK restarts from a random vector for some reservoirs: a fixed generator, which only recent versions of scipy take
+_ARPACK_RNG = {'rng': 0} if 'rng' in inspect.signature(sparse_eigs).parameters else {}
+
 
 def _spectral_radius(W) -> float:
     """Largest modulus of the eigenvalues of a new reservoir, `W` (sparse, square); 0 if no connections form a loop.
@@ -45,15 +48,21 @@ def _spectral_radius(W) -> float:
     The single eigenvalue is now checked. The eigenvalues of `W` are those of its strongly connected components, the
     sets of units that reach each other. Those of a component of up to 1000 units are computed exactly, as a dense
     matrix (0.2 s); larger components use ARPACK with 20 eigenvalues in a subspace of 80 vectors.
+
+    Below 128 units, the last digits of ARPACK's eigenvalue depend on where its vectors lie in memory (macOS aligns
+    only blocks of about 1 kB and more to 128 bytes), and up to version 0.9.0 `W` differed between processes. These
+    reservoirs use the eigenvalues of the dense `W` alone.
     """
     def arpack(A, k=1, ncv=None):
         N = A.shape[0]                      # a fixed starting vector: that of ARPACK differs between processes
         return np.abs(sparse_eigs(A, k=k, ncv=ncv, which='LM', v0=np.full(N, 1.0 / np.sqrt(N)),
-                                  return_eigenvectors=False)).max()
+                                  return_eigenvectors=False, **_ARPACK_RNG)).max()
 
     def dense(A):
         return np.abs(np.linalg.eigvals(A.toarray())).max()
 
+    if W.shape[0] < 128:
+        return dense(W)
     try:
         single = arpack(W)
     except ArpackError:                     # no convergence, for some seeds: the dense eigenvalues, as up to 0.9.0
@@ -2855,7 +2864,8 @@ class EchoStateNetwork:
         Raises
         ------
         ValueError
-            If `Win_type` is not one of `WIN_TYPES`.
+            If `Win_type` is not one of `WIN_TYPES`, or if the connections of `W` form no closed loop: its spectral
+            radius is then 0, and no rescaling makes it 1.
 
         Returns
         -------
